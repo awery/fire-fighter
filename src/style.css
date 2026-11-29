@@ -1,0 +1,366 @@
+:root {
+  --ink: #f4f1e8;
+  --dim: #b9c0c4;
+  --panel: rgba(16, 24, 30, 0.62);
+  --line: rgba(255, 255, 255, 0.14);
+  --water: #4fb3d9;
+  --fire: #ff8a2a;
+  --good: #8fd16a;
+  font-family: 'Segoe UI', system-ui, -apple-system, Roboto, 'Helvetica Neue', sans-serif;
+  color: var(--ink);
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #0d1418;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+#game {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+#hud {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  font-size: 14px;
+}
+
+.panel {
+  position: absolute;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+  backdrop-filter: blur(6px);
+}
+
+.label,
+dt {
+  color: var(--dim);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* Mission status, top left */
+#mission {
+  top: 16px;
+  left: 16px;
+  min-width: 190px;
+}
+#mission h2 {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+#mission dl {
+  margin: 0;
+  display: grid;
+  gap: 4px;
+}
+#mission dl div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 18px;
+}
+#mission dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+/* Messages, top centre */
+#toast {
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: min(560px, 60vw);
+  text-align: center;
+  font-size: 15px;
+  line-height: 1.35;
+}
+#warning {
+  position: absolute;
+  top: 26%;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 8px 20px;
+  border-radius: 8px;
+  background: rgba(190, 30, 20, 0.82);
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  animation: pulse 0.7s ease-in-out infinite alternate;
+}
+@keyframes pulse {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.55;
+  }
+}
+
+/* Flight instruments, bottom left */
+#instruments {
+  left: 16px;
+  bottom: 16px;
+  padding: 8px;
+  background: rgba(16, 24, 30, 0.72);
+}
+#gauges {
+  display: block;
+  /* Six dials in a 3 x 2 grid; shrinks on short windows. */
+  width: min(360px, 46vh);
+  aspect-ratio: 3 / 2;
+}
+.bar {
+  flex: 1;
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+}
+.bar i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--ink);
+}
+.bar.big {
+  height: 14px;
+  border-radius: 7px;
+}
+.bar.big i {
+  background: var(--water);
+}
+
+/* Water tank, bottom centre */
+#tank {
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  width: min(340px, 34vw);
+}
+.tank-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 6px;
+  font-variant-numeric: tabular-nums;
+}
+#t-state {
+  font-weight: 700;
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  color: var(--water);
+}
+#t-state.empty {
+  color: var(--fire);
+}
+
+/* Minimap, bottom right */
+#map {
+  right: 16px;
+  bottom: 16px;
+  padding: 8px;
+}
+#minimap {
+  display: block;
+  width: 220px;
+  height: 220px;
+  border-radius: 6px;
+}
+#map-legend {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--dim);
+  text-align: center;
+}
+
+#hint {
+  position: absolute;
+  top: 18px;
+  right: 16px;
+  color: var(--dim);
+  font-size: 12px;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
+}
+
+kbd {
+  display: inline-block;
+  min-width: 1.5em;
+  padding: 1px 6px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.08);
+  font: 600 12px/1.5 ui-monospace, 'Cascadia Mono', Menlo, Consolas, monospace;
+  text-align: center;
+  color: var(--ink);
+}
+
+/* Briefing, pause and result screens */
+#overlay {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(8, 14, 18, 0.5);
+  overflow-y: auto;
+}
+.card {
+  width: min(600px, 100%);
+  box-sizing: border-box;
+  padding: 26px 30px;
+  border-radius: 14px;
+  background: rgba(16, 24, 30, 0.88);
+  border: 1px solid var(--line);
+  backdrop-filter: blur(8px);
+}
+.card h1 {
+  margin: 0 0 10px;
+  font-size: 30px;
+  letter-spacing: 0.01em;
+}
+.card h3 {
+  margin: 18px 0 8px;
+  font-size: 12px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+.card p {
+  margin: 0 0 10px;
+  line-height: 1.5;
+  font-size: 15px;
+}
+.card table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+.card td {
+  padding: 5px 0;
+  vertical-align: baseline;
+}
+.card td:first-child {
+  white-space: nowrap;
+  padding-right: 18px;
+}
+.dim {
+  color: var(--dim);
+}
+.card p.dim {
+  margin-top: 10px;
+  font-size: 13px;
+}
+#o-choice {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+  margin: 16px 0 4px;
+}
+.craft {
+  padding: 12px 14px;
+  border: 2px solid var(--line);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.craft b {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 16px;
+}
+.craft span {
+  color: var(--dim);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.craft:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+.craft[aria-checked='true'] {
+  border-color: #e8a013;
+  background: rgba(232, 160, 19, 0.14);
+}
+.craft:focus-visible {
+  outline: 3px solid #fff;
+  outline-offset: 2px;
+}
+#o-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: 10px;
+  margin: 14px 0 4px;
+}
+#o-stats div {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.07);
+}
+#o-stats b {
+  display: block;
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+}
+#o-stats span {
+  color: var(--dim);
+  font-size: 12px;
+}
+#o-button {
+  margin-top: 18px;
+  padding: 12px 26px;
+  border: 0;
+  border-radius: 8px;
+  background: #e8a013;
+  color: #1b1405;
+  font: 700 16px/1 inherit;
+  cursor: pointer;
+}
+#o-button:hover {
+  background: #f5b22a;
+}
+#o-button:focus-visible {
+  outline: 3px solid #fff;
+  outline-offset: 2px;
+}
+
+@media (max-width: 760px) {
+  #hint {
+    display: none;
+  }
+  #gauges {
+    width: 210px;
+  }
+  #minimap {
+    width: 140px;
+    height: 140px;
+  }
+  #tank {
+    bottom: auto;
+    top: 120px;
+    left: 16px;
+    transform: none;
+    width: 190px;
+  }
+}

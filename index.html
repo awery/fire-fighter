@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Fire Fighter</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23e8a013'/%3E%3Cpath d='M16 6c1 5 6 7 6 12a6 6 0 0 1-12 0c0-3 2-4 3-7 1 2 2 2 3-5z' fill='%23c4261d'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <canvas id="game"></canvas>
+
+    <div id="hud" hidden>
+      <section id="mission" class="panel">
+        <h2>Protect the village</h2>
+        <dl>
+          <div><dt>Time left</dt><dd id="m-time">–</dd></div>
+          <div><dt>Flames</dt><dd id="m-burning">–</dd></div>
+          <div><dt>Burnt</dt><dd id="m-burnt">–</dd></div>
+          <div><dt>Houses</dt><dd id="m-houses">–</dd></div>
+        </dl>
+      </section>
+
+      <div id="toast" class="panel" hidden></div>
+      <div id="warning" hidden></div>
+
+      <section id="instruments" class="panel">
+        <canvas id="gauges" role="img" aria-label="Flight instruments: airspeed, artificial horizon, altimeter, throttle, compass and vertical speed"></canvas>
+      </section>
+
+      <section id="tank" class="panel">
+        <div class="tank-head"><span class="label">Water</span><span id="t-state"></span><span id="t-litres">0 L</span></div>
+        <div class="bar big"><i id="t-fill"></i></div>
+      </section>
+
+      <section id="map" class="panel">
+        <canvas id="minimap" width="440" height="440"></canvas>
+        <div id="map-legend"><span id="wind-text"></span></div>
+      </section>
+
+      <div id="hint">
+        <kbd data-code="KeyH"></kbd> controls · <kbd data-code="KeyP"></kbd> pause · <kbd data-code="KeyM"></kbd> sound
+      </div>
+    </div>
+
+    <div id="overlay">
+      <div class="card">
+        <h1 id="o-title">Fire Fighter</h1>
+        <p id="o-text"></p>
+        <div id="o-stats" hidden></div>
+        <div id="o-choice" role="radiogroup" aria-label="Aircraft">
+          <button type="button" class="craft" data-craft="plane" role="radio" aria-checked="true">
+            <b>Water bomber</b>
+            <span>6,000 L. Fast. Refills by skimming the lake or the sea.</span>
+          </button>
+          <button type="button" class="craft" data-craft="heli" role="radio" aria-checked="false">
+            <b>Helicopter</b>
+            <span>4,000 L bucket. Hovers. Refills by dipping the bucket. Slower, but precise.</span>
+          </button>
+        </div>
+        <div id="o-controls">
+          <h3>Controls</h3>
+          <table data-for="plane">
+            <tr><td><kbd data-code="ArrowDown"></kbd> <kbd data-code="ArrowUp"></kbd> or <kbd data-code="KeyS"></kbd> <kbd data-code="KeyW"></kbd></td><td>Nose up / nose down <span class="dim">(<kbd data-code="KeyI"></kbd> swaps them)</span></td></tr>
+            <tr><td><kbd data-code="ArrowLeft"></kbd> <kbd data-code="ArrowRight"></kbd> or <kbd data-code="KeyA"></kbd> <kbd data-code="KeyD"></kbd></td><td>Bank left / right to turn</td></tr>
+            <tr><td><kbd data-code="KeyQ"></kbd> <kbd data-code="KeyE"></kbd></td><td>Rudder, for small corrections</td></tr>
+            <tr><td><kbd data-code="KeyR"></kbd> <kbd data-code="KeyF"></kbd></td><td>Throttle up / down</td></tr>
+            <tr><td><kbd data-code="Space"></kbd></td><td>Hold to drop water</td></tr>
+          </table>
+          <p class="dim" data-for="plane">To refill, descend gently onto the lake or the sea and skim the surface, wings level. A gamepad works too.</p>
+          <table data-for="heli" hidden>
+            <tr><td><kbd data-code="ArrowUp"></kbd> <kbd data-code="ArrowDown"></kbd> or <kbd data-code="KeyW"></kbd> <kbd data-code="KeyS"></kbd></td><td>Tilt forward to fly / back to slow down</td></tr>
+            <tr><td><kbd data-code="ArrowLeft"></kbd> <kbd data-code="ArrowRight"></kbd> or <kbd data-code="KeyA"></kbd> <kbd data-code="KeyD"></kbd></td><td>Bank: turns when moving, slides sideways in the hover</td></tr>
+            <tr><td><kbd data-code="KeyQ"></kbd> <kbd data-code="KeyE"></kbd></td><td>Turn on the spot</td></tr>
+            <tr><td><kbd data-code="KeyR"></kbd> <kbd data-code="KeyF"></kbd></td><td>Climb / descend <span class="dim">(height holds when released)</span></td></tr>
+            <tr><td><kbd data-code="Space"></kbd></td><td>Hold to release water; tap for small drops</td></tr>
+          </table>
+          <p class="dim" data-for="heli" hidden>Let go of everything and it brakes to a hover. To refill, hover over the lake or the sea and descend until the bucket is under water. A gamepad works too.</p>
+        </div>
+        <button id="o-button" type="button">Start mission</button>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
