@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { clamp } from '../core/math.ts';
 import {
+  Cab,
   Parts,
   axle,
   ball,
@@ -15,6 +16,7 @@ import {
   toyPaints,
   tube,
   wing,
+  type CabFront,
   type Frame,
   type Outline,
 } from './toyKit.ts';
@@ -36,27 +38,67 @@ const PAINT = {
   lamp: '#fff6d8',
 };
 
-/** The frames of the fuselage from the nose back: a long box, cut away under the tail. */
+/** The cabin's half width, its floor and its roof. */
+const HALF = 1.62;
+const FLOOR = -1.5;
+const ROOF = 1.45;
+/** Where the nose stops and the cabin starts. */
+const NOSE_BACK = 5.3;
+/** Where the fuselage ends: the tip of the tail. */
+const TAIL = -8.2;
+/**
+ * The frames of the fuselage from the back of the nose to the tail: a long box. Behind the rear wheels
+ * its belly sweeps up, steeper as it goes, where the loading ramp is, to a blunt tip just under the roof.
+ */
 const FRAMES: Frame[] = [
-  { z: 7.75, w: 0.75, lo: -1.2, hi: -0.2 },
-  { z: 7.3, w: 1.22, lo: -1.42, hi: 0.5 },
-  { z: 6.4, w: 1.52, lo: -1.5, hi: 1.15 },
-  { z: 5.3, w: 1.62, lo: -1.5, hi: 1.45 },
-  { z: -4.0, w: 1.62, lo: -1.5, hi: 1.45 },
-  { z: -5.9, w: 1.5, lo: -1.0, hi: 1.5 },
-  { z: -7.1, w: 1.2, lo: -0.1, hi: 1.55 },
+  { z: NOSE_BACK, w: HALF, lo: FLOOR, hi: ROOF },
+  { z: -4.0, w: HALF, lo: FLOOR, hi: ROOF },
+  { z: -5.4, w: 1.58, lo: -1.15, hi: 1.48 },
+  { z: -6.8, w: 1.35, lo: -0.35, hi: 1.52 },
+  { z: -7.9, w: 0.95, lo: 0.5, hi: 1.55 },
+  { z: TAIL, w: 0.55, lo: 0.85, hi: 1.42 },
 ];
 /** The fuselage's frame: a box with its corners cut. */
 const BODY: Outline = [
   [1, 0.2],
-  [1, 0.74],
-  [0.72, 1],
-  [-0.72, 1],
-  [-1, 0.74],
+  [1, 0.8],
+  [0.78, 1],
+  [-0.78, 1],
+  [-1, 0.8],
   [-1, 0.2],
   [-0.74, 0],
   [0.74, 0],
 ];
+/** A height on the cabin's frame, from how far up it is. */
+const upCabin = (v: number) => FLOOR + v * (ROOF - FLOOR);
+/** The top of the cabin's upright sides, where they start to lean in to the roof. */
+const SHOULDER = upCabin(BODY[1][1]);
+/**
+ * The nose is a cab with the cabin's frame all the way up its sides. Seen from the side its front
+ * runs down from the roof as a raked windscreen to the sill, on down a short upright band to
+ * the belt, where the nose is longest, and then back under the chin to the floor.
+ */
+const SILL = 0;
+const BELT = -0.6;
+const NOSE_FRONTS: CabFront[] = [
+  [FLOOR, 6.5, 0.55],
+  [-1.2, 7.2, 0.8],
+  [BELT, 7.7, 1.0],
+  [SILL, 7.45, 1.05],
+  [ROOF, 6.3, 0.8],
+];
+const NOSE_SIDES = [
+  [FLOOR, BODY[7][0] * HALF],
+  [upCabin(BODY[0][1]), HALF],
+  [SHOULDER, HALF],
+  [ROOF, BODY[2][0] * HALF],
+] as const;
+/** How far back each front corner of the nose is cut for every metre it is cut across. */
+const NOSE_CUT = 1;
+/** The heights the cockpit windows start and stop at: a low band of glass, with a deep brow over it. */
+const GLASS = [SILL + 0.22, SILL + 0.98] as const;
+/** The white belt along the sides, as how far up the cabin's frame it starts and stops. */
+const BELT_LINE = [0.4, 0.49] as const;
 /** A band right round the fuselage's upright sides, between two heights given as fractions of the way up. */
 const band = (from: number, to: number): Outline => [
   [1, from],
@@ -64,7 +106,7 @@ const band = (from: number, to: number): Outline => [
   [-1, to],
   [-1, from],
 ];
-/** The rear rotor's tower: a fin too fat to be one, cut off square behind. */
+/** The rear rotor's tower in plan: a fin too fat to be one, cut off square behind. */
 const TOWER: Outline = [
   [0, 0.28],
   [0.14, 0.5],
@@ -99,7 +141,7 @@ export function bucketRadius(y: number): number {
 
 /**
  * What the helicopter looks like: a toy of a tandem-rotor heavy lifter. A long box of a
- * fuselage with a glazed nose, a rotor on a hump over the cockpit and another on a tower
+ * fuselage with a blunt glazed nose, a rotor on a hump over the cockpit and another on a tower
  * at the tail, turning opposite ways; an engine each side of the tower, a fuel pod along
  * each side and four fat wheels.
  *
@@ -123,25 +165,88 @@ export class HeliModel {
 
     // --- Fuselage -------------------------------------------------------------
     parts.add(root, body, hull(FRAMES, BODY));
-    // The nose is glass from half way up, with a post down the middle and a hoop behind it;
-    // then a window each side for the pilots, and a small one low down by their feet.
-    const sill = 0.5;
-    const glazed: Outline = [[1, sill], ...BODY.slice(1, 5), [-1, sill]];
-    const post: Outline = [
-      [0.045, 1],
-      [-0.045, 1],
-      [-0.045, 0.9],
-      [0.045, 0.9],
+    // The nose, glazed as the real thing is: three panes in the windscreen with the narrow one in the
+    // middle, a quarter window on each corner and a window in each cockpit door.
+    const nose = new Cab(NOSE_FRONTS, NOSE_SIDES, NOSE_BACK, NOSE_CUT);
+    parts.add(root, body, nose.solid());
+    const [sill, head] = GLASS;
+    for (const [from, to] of [
+      [0, 0.37],
+      [0.37, 0.63],
+      [0.63, 1],
+    ]) {
+      parts.add(
+        root,
+        glass,
+        nose.pane('front', [
+          [from, sill],
+          [to, sill],
+          [to, head],
+          [from, head],
+        ]),
+      );
+    }
+    // The white belt along the cabin carries on right round the nose, under the windows.
+    const belt = [upCabin(BELT_LINE[0]), upCabin(BELT_LINE[1])];
+    const across: [number, number][] = [
+      [0, belt[0]],
+      [1, belt[0]],
+      [1, belt[1]],
+      [0, belt[1]],
     ];
-    parts.add(root, glass, hull(stretch(FRAMES, 7.72, 6.4), glazed, 0.04));
-    parts.add(root, body, hull(stretch(FRAMES, 7.78, 6.34), post, 0.08), hull(stretch(FRAMES, 6.44, 6.3), glazed, 0.075));
-    parts.add(root, glass, hull(stretch(FRAMES, 6.15, 5.35), band(sill, 0.72), 0.04));
-    parts.add(root, glass, hull(stretch(FRAMES, 7.45, 6.75), band(0.24, 0.4), 0.04));
-    // A white belt along the sides, and a white band round the tail where the loading ramp is.
-    parts.add(root, white, hull(stretch(FRAMES, 5.1, -6.9), band(0.4, 0.49), 0.035));
+    parts.add(root, white, nose.pane('front', across, 1, 0, 0.035));
+    for (const side of SIDES) {
+      parts.add(
+        root,
+        glass,
+        nose.pane(
+          'corner',
+          [
+            [0, sill],
+            [1, sill],
+            [1, SHOULDER],
+            [1, head],
+            [0, head],
+          ],
+          side,
+        ),
+        // The door windows stop at the shoulder, where the side starts to lean in.
+        nose.pane(
+          'side',
+          [
+            [99, sill],
+            [NOSE_BACK + 0.25, sill],
+            [NOSE_BACK + 0.25, SHOULDER],
+            [99, SHOULDER],
+          ],
+          side,
+        ),
+      );
+      parts.add(
+        root,
+        white,
+        nose.pane('corner', across, side, 0, 0.035),
+        nose.pane(
+          'side',
+          [
+            [99, belt[0]],
+            [NOSE_BACK, belt[0]],
+            [NOSE_BACK, belt[1]],
+            [99, belt[1]],
+          ],
+          side,
+          0,
+          0.035,
+        ),
+      );
+      // A pitot tube each side of the nose, under the belt.
+      parts.add(root, steel, tube(0.045, 0.55, side * 0.22, BELT + 0.14, 7.78));
+    }
+    // A white belt along the sides, as far as a white band round the tail where the loading ramp starts.
+    parts.add(root, white, hull(stretch(FRAMES, NOSE_BACK, -4.5), band(...BELT_LINE), 0.035));
     parts.add(root, white, hull(stretch(FRAMES, -4.5, -5.0), BODY, 0.035));
     // Round windows along the cabin.
-    for (const z of [3.4, 1.7, 0, -1.7, -3.4]) parts.add(root, glass, axle(0.32, 1.62 * 2 + 0.07, 0, 0.42, z));
+    for (const z of [3.4, 1.7, 0, -1.7, -3.4]) parts.add(root, glass, axle(0.32, HALF * 2 + 0.07, 0, 0.42, z));
     // Searchlight under the chin, and the hook the bucket hangs from.
     parts.add(root, steel, drum(0.3, 0.3, 0, -1.5, 5.6));
     parts.glow(root, PAINT.lamp, drum(0.22, 0.06, 0, -1.67, 5.6));
@@ -152,18 +257,22 @@ export class HeliModel {
     // and the cover of the shaft that joins them along the roof.
     parts.add(root, body, slab(2.0, 1.05, 3.4, 0, 1.4, FRONT_ROTOR.z - 0.1, [0.6, 0.66], 0.1, 0.2));
     parts.add(root, white, slab(1.0, 0.3, 7.6, 0, 1.43, -0.6, [0.8, 1]));
+    // Seen from the side the tower narrows as it goes up: its front leans back, and its back, which
+    // starts over the end of the tail, leans forward.
     const towerFront = (y: number) => -3.0 - 0.5 * (y - 1.4);
+    const towerBack = (y: number) => -7.9 + 0.3 * (y - 1.3);
     const towerRib = (y: number, scale = 1) => ({
       at: new THREE.Vector3(0, y, towerFront(y) - (1 - scale) * 0.4),
-      chord: (towerFront(y) + 7.25) * scale,
+      chord: (towerFront(y) - towerBack(y)) * scale,
       thick: (2.05 - 0.2 * (y - 1.4)) * scale,
     });
     const towerTop = 4.1;
     parts.add(root, body, wing([towerRib(1.3), towerRib(3.2)], ACROSS, TOWER));
     parts.add(root, white, wing([towerRib(3.2), towerRib(3.6)], ACROSS, TOWER));
     parts.add(root, body, wing([towerRib(3.6), towerRib(towerTop), towerRib(towerTop + 0.22, 0.8)], ACROSS, TOWER));
-    root.add(new THREE.Mesh(ball(0.2, 0, 4.2, -7.2), this.beacon));
-    parts.glow(root, PAINT.lamp, ball(0.15, 0, 1.6, -7.3));
+    // The beacon on the tower's top corner, and a white lamp on the tip of the tail.
+    root.add(new THREE.Mesh(ball(0.2, 0, towerTop + 0.1, towerBack(towerTop) + 0.08), this.beacon));
+    parts.glow(root, PAINT.lamp, ball(0.15, 0, 1.13, TAIL - 0.02));
 
     // --- Rotors ---------------------------------------------------------------
     // Each a thick mast, a hub with a yellow cap and three fat blades with yellow tips.

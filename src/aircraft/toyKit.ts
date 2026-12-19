@@ -192,6 +192,113 @@ export function panel(corners: THREE.Vector3[], inset: number, proud: number): T
   ]);
 }
 
+/** How a cab's front edge runs at one height: where it is, and how far it reaches either side of the centre line. */
+export type CabFront = readonly [y: number, front: number, frontHalf: number];
+/** A wall of a cab: the windscreen, a front corner or a side. */
+export type CabWall = 'front' | 'corner' | 'side';
+
+const between = (table: readonly (readonly number[])[], y: number, column: number): number => {
+  let i = 0;
+  while (i < table.length - 2 && table[i + 1][0] < y) i++;
+  const a = table[i];
+  const b = table[i + 1];
+  return a[column] + ((b[column] - a[column]) * (y - a[0])) / (b[0] - a[0]);
+};
+
+/**
+ * A cockpit as a toy has one: a faceted cab with a windscreen across the front, a wall across
+ * each front corner and a wall down each side, every one of them flat so that it can carry panes
+ * of glass in frames.
+ *
+ * Seen from above, the cab at any height is six-sided. `fronts` says where its front edge is at
+ * a few heights, lowest first, and `sides` its half width at a few heights; in between, both run
+ * straight. `cut` is how far back each front corner is cut for every metre it is cut across.
+ * Because that is the same at every height, a corner wall is flat wherever the windscreen above
+ * or below it is.
+ */
+export class Cab {
+  private readonly fronts: readonly CabFront[];
+  private readonly sides: readonly (readonly [y: number, half: number])[];
+  private readonly back: number;
+  private readonly cut: number;
+
+  constructor(
+    fronts: readonly CabFront[],
+    sides: readonly (readonly [y: number, half: number])[],
+    back: number,
+    cut: number,
+  ) {
+    this.fronts = fronts;
+    this.sides = sides;
+    this.back = back;
+    this.cut = cut;
+  }
+
+  /** Half the cab's width at a height. */
+  half(y: number): number {
+    return between(this.sides, y, 1);
+  }
+
+  /** Where a side wall starts at a height: the back end of the corner wall. */
+  corner(y: number): number {
+    const frontHalf = between(this.fronts, y, 2);
+    return between(this.fronts, y, 1) - (this.half(y) - frontHalf) * this.cut;
+  }
+
+  /** The cab's outline at a height, from the left end of the windscreen round by the back. */
+  ring(y: number): THREE.Vector3[] {
+    const front = between(this.fronts, y, 1);
+    const frontHalf = between(this.fronts, y, 2);
+    const half = this.half(y);
+    const corner = this.corner(y);
+    return [
+      [frontHalf, front],
+      [half, corner],
+      [half, this.back],
+      [-half, this.back],
+      [-half, corner],
+      [-frontHalf, front],
+    ].map(([x, z]) => new THREE.Vector3(x, y, z));
+  }
+
+  /** The cab itself, as one solid. */
+  solid(): THREE.BufferGeometry {
+    const heights = [...new Set([...this.fronts, ...this.sides].map(([y]) => y))].sort((a, b) => a - b);
+    return skin(heights.map((y) => this.ring(y)));
+  }
+
+  /**
+   * A point on a wall. On the windscreen `along` runs from 0 at its right end to 1 at its left;
+   * on a corner wall, from 0 at the windscreen to 1 at the side; on a side wall it is how far
+   * along the aircraft the point is. `side` picks the left wall (1) or the right (-1).
+   */
+  at(wall: CabWall, along: number, y: number, side: 1 | -1 = 1): THREE.Vector3 {
+    const [frontLeft, cornerLeft] = this.ring(y);
+    if (wall === 'front') return new THREE.Vector3(frontLeft.x * (2 * along - 1), y, frontLeft.z);
+    const point = wall === 'corner' ? frontLeft.lerp(cornerLeft, along) : cornerLeft.setZ(Math.min(along, cornerLeft.z));
+    point.x *= side;
+    return point;
+  }
+
+  /**
+   * A pane of glass in a wall, given by its corners as `[along, height]`, in a frame `inset`
+   * wide. All the corners must be on one flat stretch of the wall.
+   */
+  pane(
+    wall: CabWall,
+    corners: readonly (readonly [along: number, y: number])[],
+    side: 1 | -1 = 1,
+    inset = 0.07,
+    proud = 0.03,
+  ): THREE.BufferGeometry {
+    return panel(
+      corners.map(([along, y]) => this.at(wall, along, y, side)),
+      inset,
+      proud,
+    );
+  }
+}
+
 /** A box centred on a point. */
 export function box(sizeX: number, sizeY: number, sizeZ: number, x: number, y: number, z: number): THREE.BufferGeometry {
   return new THREE.BoxGeometry(sizeX, sizeY, sizeZ).translate(x, y, z);

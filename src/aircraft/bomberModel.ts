@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { clamp, damp } from '../core/math.ts';
 import {
+  Cab,
   FLAP,
   Parts,
   WING_BOX,
@@ -9,8 +10,8 @@ import {
   barrel,
   blurPaint,
   box,
+  frameAt,
   hull,
-  panel,
   shade,
   skin,
   slab,
@@ -19,6 +20,7 @@ import {
   toyPaints,
   tube,
   wing,
+  type CabFront,
   type Frame,
   type Outline,
 } from './toyKit.ts';
@@ -47,7 +49,7 @@ const FRAMES: [z: number, w: number, roof: number, chine: number, keel: number][
   // The nose stays low as far as the cockpit, and comes up to the cabin roof inside it.
   [7.9, 1.42, 0.72, -1.06, -1.9],
   [6.9, 1.64, 0.9, -1.14, -2.15],
-  [6.6, 1.68, 1.72, -1.15, -2.2],
+  [6.4, 1.69, 1.72, -1.15, -2.21],
   [4.6, 1.75, 1.75, -1.15, -2.3],
   [-1.2, 1.75, 1.75, -1.15, -2.3],
   // The step in the planing bottom, which lets the hull unstick from the water.
@@ -76,18 +78,34 @@ const BOTTOM: Outline = [
   [-1, 1],
 ];
 /**
- * The cockpit is a cab let into the nose. Its foot and its roof are both six-sided with
- * matching edges, so each wall between them is flat and can carry a pane of glass. Each is
- * given as its height, its half width, where its front edge is and that edge's half width.
+ * The cockpit is a cab let into the nose. Its walls lean in from its foot to its eaves and carry
+ * the windows. Above the eaves it has no roof of its own: a brow slopes back and in to the top of
+ * the fuselage, which carries straight on behind.
  */
-const CAB_FOOT = { y: 0.1, half: 1.8, front: 8.0, frontHalf: 1.0 };
-const CAB_ROOF = { y: 1.8, half: 1.22, front: 6.95, frontHalf: 0.78 };
+const CAB_FOOT = 0.1;
+const CAB_EAVES = 1.52;
+const CAB_TOP = 1.76;
+/** The cab's front edge at each of those heights: where it is, and its half width. */
+const CAB_FRONTS: CabFront[] = [
+  [CAB_FOOT, 8.0, 1.0],
+  [CAB_EAVES, 7.12, 0.82],
+  [CAB_TOP, 6.55, 0.45],
+];
+/** Its half width at each. At the top it is as wide as the flat of the fuselage's roof. */
+const CAB_SIDES = [
+  [CAB_FOOT, 1.8],
+  [CAB_EAVES, 1.32],
+  [CAB_TOP, 0.61],
+] as const;
 const CAB_BACK = 5.2;
-/** How far back a front corner of the cab is cut for each metre it is cut across. The same at the foot and at the roof, which keeps the corner walls flat. */
+/** How far back a front corner of the cab is cut for each metre it is cut across. */
 const CAB_CUT = 1.375;
-/** Where the windows start and stop, as fractions of the way up the cab's walls. */
-const SILL = 0.45;
-const HEAD = 0.9;
+/** The heights the windows start and stop at. */
+const SILL = 0.8;
+const HEAD = 1.47;
+/** How far the painted band round the fuselage stands out from it, and the white line that crosses that band. */
+const BAND_PROUD = 0.035;
+const LINE_PROUD = 0.06;
 /** Height of the wing, and where its leading edge, flap hinge and trailing edge are. */
 const WING_Y = 2.24;
 const WING_FRONT = 2.8;
@@ -155,51 +173,73 @@ export class BomberModel {
           [-1, 0.11],
           [-1, 0],
         ],
-        0.035,
+        LINE_PROUD,
       ),
     );
 
-    // A red band round the fuselage behind the wing.
-    parts.add(root, trim, hull(stretch(upper, -4.7, -5.6), UPPER, 0.035));
+    // A red band round the fuselage behind the wing. The white line crosses it, and stands
+    // further out than it does: two skins at the same depth would flicker where they overlap.
+    parts.add(root, trim, hull(stretch(upper, -4.7, -5.6), UPPER, BAND_PROUD));
 
-    // Cockpit: a cab let into the nose, as a turret stands on a tank. Its walls lean in to a
-    // roof with a brow, and each has glass in it: two panes in the windscreen, one in each
-    // front corner and one each side.
-    const cabRing = (shape: typeof CAB_FOOT, y = shape.y, grow = 0) => {
-      const half = shape.half + grow;
-      const frontHalf = shape.frontHalf + grow * 0.5;
-      const front = shape.front + grow;
-      const corner = front - (half - frontHalf) * CAB_CUT;
-      const back = CAB_BACK - grow;
-      return [
-        [frontHalf, front],
-        [half, corner],
-        [half, back],
-        [-half, back],
-        [-half, corner],
-        [-frontHalf, front],
-      ].map(([x, z]) => new THREE.Vector3(x, y, z));
-    };
-    const foot = cabRing(CAB_FOOT);
-    const roof = cabRing(CAB_ROOF);
-    parts.add(root, body, skin([foot, roof]));
+    // Cockpit: a cab let into the nose, with glass in every wall: two panes in the windscreen,
+    // one in each front corner and one each side.
+    const cab = new Cab(CAB_FRONTS, CAB_SIDES, CAB_BACK, CAB_CUT);
+    parts.add(root, body, cab.solid());
+    // Behind the cab, its shoulders run out into the fuselage's, ending just under the skin.
+    const behind = frameAt(upper, CAB_BACK - 1.1);
+    const rise = behind.hi - behind.lo;
+    const sunk = 0.03;
+    const [, , shoulder, roofEdge] = UPPER;
+    const section = (points: [x: number, y: number][]) => [
+      ...points.map(([x, y]) => new THREE.Vector3(x, y, 0)),
+      ...points.map(([x, y]) => new THREE.Vector3(-x, y, 0)).reverse(),
+    ];
     parts.add(
       root,
       body,
       skin([
-        cabRing(CAB_ROOF, CAB_ROOF.y - 0.02, 0.1),
-        cabRing(CAB_ROOF, CAB_ROOF.y + 0.08, 0.1),
-        cabRing(CAB_ROOF, CAB_ROOF.y + 0.17, -0.1),
+        section(CAB_SIDES.map(([y, half]) => [half, y])).map((p) => p.setZ(CAB_BACK)),
+        section([
+          [behind.w - sunk, CAB_FOOT],
+          [shoulder[0] * behind.w - sunk, behind.lo + shoulder[1] * rise - sunk],
+          [roofEdge[0] * behind.w, behind.hi - sunk],
+        ]).map((p) => p.setZ(behind.z)),
       ]),
     );
-    /** A pane in the wall that starts at corner `wall` of the cab, from `from` to `to` of the way along it. */
-    const pane = (wall: number, from = 0, to = 1) => {
-      const next = (wall + 1) % foot.length;
-      const at = (along: number, up: number) =>
-        foot[wall].clone().lerp(foot[next], along).lerp(roof[wall].clone().lerp(roof[next], along), up);
-      return panel([at(from, SILL), at(to, SILL), at(to, HEAD), at(from, HEAD)], 0.07, 0.03);
-    };
-    parts.add(root, glass, pane(5, 0, 0.5), pane(5, 0.5, 1), pane(0), pane(4), pane(1, 0, 0.8), pane(3, 0.2, 1));
+    for (const side of SIDES) {
+      const half = side > 0 ? 0.5 : 0;
+      parts.add(
+        root,
+        glass,
+        cab.pane('front', [
+          [half, SILL],
+          [half + 0.5, SILL],
+          [half + 0.5, HEAD],
+          [half, HEAD],
+        ]),
+        cab.pane(
+          'corner',
+          [
+            [0, SILL],
+            [1, SILL],
+            [1, HEAD],
+            [0, HEAD],
+          ],
+          side,
+        ),
+        // The side windows start at the corner and stop short of the back of the cab.
+        cab.pane(
+          'side',
+          [
+            [99, SILL],
+            [5.55, SILL],
+            [5.55, HEAD],
+            [99, HEAD],
+          ],
+          side,
+        ),
+      );
+    }
     // Round windows along the cabin.
     for (const z of [3.4, 1.8, 0.2]) parts.add(root, glass, axle(0.34, 1.75 * 2 + 0.07, 0, -0.1, z));
 
