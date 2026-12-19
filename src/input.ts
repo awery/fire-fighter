@@ -10,6 +10,15 @@ export interface Controls {
   drop: boolean;
 }
 
+/** A side to see the aircraft from, other than from behind. */
+export type Look = 'left' | 'front' | 'right';
+
+/** A look key let go sooner than this, in milliseconds, was a tap: the view stays. Held longer, it was a glance. */
+const TAP = 300;
+
+/** The look keys, by position: the three under the left hand's home row. */
+const LOOK_KEYS: Record<string, Look | undefined> = { KeyZ: 'left', KeyX: 'front', KeyC: 'right' };
+
 const GAME_KEYS = new Set([
   'ArrowUp',
   'ArrowDown',
@@ -34,6 +43,11 @@ export class Input {
   invertPitch = false;
   private readonly down = new Set<string>();
   private readonly pressed = new Set<string>();
+  /** The look asked for now and when that began, the one held on the gamepad, and the view a tap has left on. */
+  private lookHeld: Look | null = null;
+  private lookSince = 0;
+  private padLook: Look | null = null;
+  private lookKept: Look | null = null;
 
   constructor() {
     window.addEventListener('keydown', (e) => {
@@ -41,9 +55,17 @@ export class Input {
       if (GAME_KEYS.has(e.code)) e.preventDefault();
       if (!e.repeat) this.pressed.add(e.code);
       this.down.add(e.code);
+      const look = LOOK_KEYS[e.code];
+      if (look && !e.repeat) this.lookPress(look);
     });
-    window.addEventListener('keyup', (e) => this.down.delete(e.code));
-    window.addEventListener('blur', () => this.down.clear());
+    window.addEventListener('keyup', (e) => {
+      this.down.delete(e.code);
+      if (this.lookHeld && LOOK_KEYS[e.code] === this.lookHeld) this.lookRelease();
+    });
+    window.addEventListener('blur', () => {
+      this.down.clear();
+      this.lookHeld = null;
+    });
     try {
       this.invertPitch = localStorage.getItem('invertPitch') === '1';
     } catch {
@@ -67,6 +89,37 @@ export class Input {
     } catch {
       // Not persisted; still applies for this session.
     }
+  }
+
+  /**
+   * Which side the player wants to see the aircraft from, or null for the usual view from behind.
+   * Holding a look key, or the D-pad, shows that view until it is let go. A tap leaves the view on,
+   * and a second tap, or D-pad down, goes back.
+   */
+  look(): Look | null {
+    // The keyboard reports its own presses; the gamepad has to be asked.
+    const pad = navigator.getGamepads?.().find((p) => p && p.connected);
+    const on = (button: number) => pad?.buttons[button]?.pressed ?? false;
+    const held: Look | null = on(14) ? 'left' : on(12) ? 'front' : on(15) ? 'right' : null;
+    if (held !== this.padLook) {
+      if (held) this.lookPress(held);
+      else if (this.lookHeld === this.padLook) this.lookRelease();
+      this.padLook = held;
+    }
+    if (on(13)) this.lookKept = null;
+    return this.lookHeld ?? this.lookKept;
+  }
+
+  private lookPress(look: Look): void {
+    this.lookHeld = look;
+    this.lookSince = performance.now();
+  }
+
+  private lookRelease(): void {
+    if (this.lookHeld && performance.now() - this.lookSince < TAP) {
+      this.lookKept = this.lookKept === this.lookHeld ? null : this.lookHeld;
+    }
+    this.lookHeld = null;
   }
 
   /** `allowInvert` false ignores the player's pitch swap (used by the helicopter, where Up always means forward). */

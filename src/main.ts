@@ -3,9 +3,9 @@ import { Aircraft } from './aircraft/aircraft.ts';
 import type { Flyer, FlyerKind } from './aircraft/flyer.ts';
 import { Helicopter } from './aircraft/helicopter.ts';
 import { GameAudio } from './audio.ts';
-import { damp, mulberry32, smoothstep } from './core/math.ts';
+import { angleDelta, clamp, damp, lerp, mulberry32, smoothstep } from './core/math.ts';
 import { Effects, WATER_FALL } from './fx/effects.ts';
-import { Input, labelKeys } from './input.ts';
+import { Input, labelKeys, type Look } from './input.ts';
 import { FxLayer } from './render/fxLayer.ts';
 import { Environment, Trees, VillageView } from './render/scenery.ts';
 import { TerrainView, computeBaseColors } from './render/terrain.ts';
@@ -270,25 +270,68 @@ const HORIZON_HIGHEST = 0.86;
  * Where the camera sits and looks, per aircraft, in metres.
  * `aimUntil`: the camera works to keep the aiming ring on screen up to the first height above the target,
  * and gives up by the second; water released from higher than that mostly evaporates on the way down.
+ * `side` and `front`: how far away and how high the camera is when the player looks at the aircraft from
+ * there, and `lookBelowAside` how far below the aircraft it then aims, which keeps the helicopter's bucket in view.
  */
 const CHASE = {
-  plane: { back: 46, up: 17, lookAhead: 45, lookBelow: 14, follow: 5, maxZoom: 1.3, aimUntil: [110, 170] },
-  heli: { back: 32, up: 11, lookAhead: 22, lookBelow: 10, follow: 3.5, maxZoom: 3, aimUntil: [90, 130] },
+  plane: {
+    back: 46,
+    up: 17,
+    lookAhead: 45,
+    lookBelow: 14,
+    follow: 5,
+    maxZoom: 1.3,
+    aimUntil: [110, 170],
+    side: { away: 42, up: 5 },
+    front: { away: 44, up: 8 },
+    lookBelowAside: 0,
+  },
+  heli: {
+    back: 32,
+    up: 11,
+    lookAhead: 22,
+    lookBelow: 10,
+    follow: 3.5,
+    maxZoom: 3,
+    aimUntil: [90, 130],
+    side: { away: 40, up: 2 },
+    front: { away: 40, up: 5 },
+    lookBelowAside: 5,
+  },
 };
+/** How far round the aircraft from behind the camera goes for each look, in radians. Positive is towards its right. */
+const LOOK_ANGLE: Record<Look, number> = { left: -Math.PI / 2, front: Math.PI, right: Math.PI / 2 };
+/** How fast the camera swings round to a new look, per second. */
+const LOOK_SWING = 5;
+/** Looking from the side or the front, the camera keeps station on the aircraft this much more tightly, per second. */
+const LOOK_GRIP = 25;
+/** How far round the aircraft from behind the camera is now, in radians. */
+let camAround = 0;
 
 /** Angle below the horizontal of the line from one point to another. */
 function angleDown(from: THREE.Vector3, to: THREE.Vector3): number {
   return Math.atan2(from.y - to.y, Math.hypot(to.x - from.x, to.z - from.z));
 }
 
-/** Where the chase camera wants to be: behind and above the aircraft. Result in `tmp`. */
-function chaseSpot(zoom: number): THREE.Vector3 {
+/** How far the camera has left the chase view: 0 behind the aircraft, 1 once it is level with it or ahead of it. */
+function lookAside(): number {
+  return Math.min(1, Math.abs(camAround) / (Math.PI / 2));
+}
+
+/** Where the camera wants to be: behind and above the aircraft, or round to its side or its front. Result in `tmp`. */
+function cameraSpot(zoom: number): THREE.Vector3 {
   const view = CHASE[craft.kind];
-  // The aeroplane's camera follows its climbs and dives a little; the helicopter's only follows its heading.
-  const p = craft.kind === 'heli' ? 0 : craft.pitch * 0.45;
-  tmp.set(Math.sin(craft.yaw) * Math.cos(p), Math.sin(p), Math.cos(craft.yaw) * Math.cos(p));
-  tmp.multiplyScalar(-view.back * zoom).add(craft.pos);
-  tmp.y += view.up;
+  const aside = lookAside();
+  // 0 level with the aircraft, 1 dead ahead of it.
+  const ahead = clamp(Math.abs(camAround) / (Math.PI / 2) - 1, 0, 1);
+  const away = lerp(lerp(view.back * zoom, view.side.away, aside), view.front.away, ahead);
+  const up = lerp(lerp(view.up, view.side.up, aside), view.front.up, ahead);
+  // From behind, the aeroplane's camera follows its climbs and dives a little; the helicopter's only follows its heading.
+  const p = craft.kind === 'heli' ? 0 : craft.pitch * 0.45 * (1 - aside);
+  const heading = craft.yaw + camAround;
+  tmp.set(Math.sin(heading) * Math.cos(p), Math.sin(p), Math.cos(heading) * Math.cos(p));
+  tmp.multiplyScalar(-away).add(craft.pos);
+  tmp.y += up;
   return tmp;
 }
 
@@ -301,19 +344,25 @@ function nearRingEdge(from: THREE.Vector3): THREE.Vector3 {
   return ringEdge.set(impact.x + (dx / d) * r, impact.y, impact.z + (dz / d) * r);
 }
 
-function updateChaseCamera(dt: number): void {
+function updateChaseCamera(dt: number, look: Look | null): void {
   const view = CHASE[craft.kind];
+  // Swing round the aircraft to the side the player asks for, by the shorter way.
+  const around = look ? LOOK_ANGLE[look] : 0;
+  camAround = snapCamera ? around : camAround + angleDelta(camAround, around) * (1 - Math.exp(-LOOK_SWING * dt));
+  camAround = angleDelta(0, camAround);
+  const aside = lookAside();
+
   const half = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
   const below = Math.atan(-RING_LOWEST * half);
   // The steepest the camera may look down while the horizon is still on screen.
   const steepest = Math.atan(HORIZON_HIGHEST * half);
-  // 1 while low enough for a drop to be worth aiming, 0 from high up.
-  const aiming = smoothstep(view.aimUntil[1], view.aimUntil[0], craft.pos.y - impact.y);
+  // 1 while low enough for a drop to be worth aiming, 0 from high up. Only the view from behind frames the aiming ring.
+  const aiming = smoothstep(view.aimUntil[1], view.aimUntil[0], craft.pos.y - impact.y) * (1 - aside);
 
   // The horizon and the aiming ring must both fit on screen. In a hover the ring is straight below,
   // too far down for that, so the camera backs away until it fits.
   const tooLow = (zoom: number) => {
-    const spot = chaseSpot(zoom);
+    const spot = cameraSpot(zoom);
     return angleDown(spot, nearRingEdge(spot)) - below > steepest;
   };
   let zoom = 1;
@@ -329,25 +378,26 @@ function updateChaseCamera(dt: number): void {
   zoom = 1 + (zoom - 1) * aiming;
   camZoom = snapCamera ? zoom : damp(camZoom, zoom, 2.5, dt);
 
-  chaseSpot(camZoom);
+  cameraSpot(camZoom);
   if (snapCamera) camPos.copy(tmp);
-  else camPos.lerp(tmp, 1 - Math.exp(-view.follow * dt));
+  else camPos.lerp(tmp, 1 - Math.exp(-(view.follow + LOOK_GRIP * aside) * dt));
   const floor = Math.max(heightAt(world, camPos.x, camPos.z), 0) + 3;
   if (camPos.y < floor) camPos.y = floor;
   camera.position.copy(camPos);
   camera.up.set(0, 1, 0);
 
-  // Normally the camera aims a little below the aircraft, at the ground ahead. It tilts further down
+  // From behind, the camera aims a little below the aircraft, at the ground ahead. It tilts further down
   // when the ring would otherwise drop off the bottom of the screen, but never so far that the horizon is lost.
-  tmp.copy(craft.pos).addScaledVector(craft.forward, view.lookAhead);
-  tmp.y -= view.lookBelow;
+  // From the side or the front it aims at the aircraft itself.
+  tmp.copy(craft.pos).addScaledVector(craft.forward, view.lookAhead * (1 - aside));
+  tmp.y -= lerp(view.lookBelow, view.lookBelowAside, aside);
   const usual = angleDown(camPos, tmp);
   const wanted = Math.min(angleDown(camPos, nearRingEdge(camPos)) - below, steepest);
   const tilt = Math.max(0, wanted - usual) * aiming;
   camTilt = snapCamera ? tilt : damp(camTilt, tilt, 3, dt);
   tmp.y = camPos.y - Math.hypot(tmp.x - camPos.x, tmp.z - camPos.z) * Math.tan(usual + camTilt);
   camera.lookAt(tmp);
-  if (craft.kind === 'plane') camera.rotateZ(-craft.roll * 0.22);
+  if (craft.kind === 'plane') camera.rotateZ(-craft.roll * 0.22 * (1 - aside));
   snapCamera = false;
 }
 
@@ -485,7 +535,7 @@ function stepGame(dt: number): void {
     }
     camera.lookAt(craft.pos);
   } else {
-    updateChaseCamera(dt);
+    updateChaseCamera(dt, input.look());
     if (endTimer < 0) {
       const total = world.houses.length;
       if (village.lost >= HOUSES_TO_FAIL) {
