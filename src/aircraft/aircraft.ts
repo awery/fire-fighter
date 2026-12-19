@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { angleDelta, clamp, damp } from '../core/math.ts';
 import type { Controls } from '../input.ts';
 import { FOREST, SCOOP_DEPTH, heightAt, nearestNode, type World } from '../world/world.ts';
+import { BomberModel } from './bomberModel.ts';
 import type { Flyer } from './flyer.ts';
 
 const G = 9.81;
@@ -26,6 +27,9 @@ const LOADED = {
 };
 /** Nose-up rotation while the load is leaving, in rad/s: lighter aircraft, same lift. */
 const RELEASE_PITCH_UP = 0.075;
+/** How fast full stick rolls and pitches the aircraft, in rad/s. */
+const ROLL_RATE = 1.25;
+const PITCH_RATE = 0.5;
 const MAX_ROLL = 1.05;
 const MAX_PITCH = 0.8;
 /** Banking turns the aircraft this much harder than real physics would. */
@@ -41,7 +45,8 @@ const CEILING = 1400;
  */
 export class Aircraft implements Flyer {
   readonly kind = 'plane';
-  readonly group = new THREE.Group();
+  private readonly model = new BomberModel();
+  readonly group = this.model.root;
   readonly solid = this.group;
   readonly pos = new THREE.Vector3();
   readonly forward = new THREE.Vector3(0, 0, 1);
@@ -74,11 +79,8 @@ export class Aircraft implements Flyer {
 
   private pitchVel = 0;
   private rollVel = 0;
-  private readonly props: THREE.Object3D[] = [];
-
-  constructor() {
-    this.buildModel();
-  }
+  /** The rudder pedals, -1 to 1. */
+  private yawStick = 0;
 
   /** Speed below which the aircraft stops flying. Rises with the weight of water aboard. */
   get stallSpeed(): number {
@@ -107,11 +109,12 @@ export class Aircraft implements Flyer {
     const load = this.water / this.capacity;
     const authority = clamp((this.speed - 16) / 24, 0.2, 1);
     const response = 1 - LOADED.response * load;
-    const rollTarget = c.roll !== 0 ? c.roll * 1.25 * authority * (1 - LOADED.rollRate * load) : -this.roll * 1.1;
+    const rollTarget = c.roll !== 0 ? c.roll * ROLL_RATE * authority * (1 - LOADED.rollRate * load) : -this.roll * 1.1;
     this.rollVel = damp(this.rollVel, rollTarget, 7 * response, dt);
-    const pitchTarget = c.pitch !== 0 ? c.pitch * 0.5 * authority * (1 - LOADED.pitchRate * load) : -this.pitch * 0.22;
+    const pitchTarget = c.pitch !== 0 ? c.pitch * PITCH_RATE * authority * (1 - LOADED.pitchRate * load) : -this.pitch * 0.22;
     this.pitchVel = damp(this.pitchVel, pitchTarget, 6 * response, dt);
 
+    this.yawStick = c.yaw;
     const q = this.pitchVel;
     const r = c.yaw * 0.32 * authority;
     const cr = Math.cos(this.roll);
@@ -223,58 +226,7 @@ export class Aircraft implements Flyer {
   private syncModel(dt: number): void {
     this.group.position.copy(this.pos);
     this.group.rotation.set(-this.pitch, this.yaw, this.roll, 'YXZ');
-    const spin = (18 + this.throttle * 30) * dt;
-    for (const p of this.props) p.rotation.z += spin;
-  }
-
-  /** Nose points along +Z, the left wing along +X. Dimensions are in metres. */
-  private buildModel(): void {
-    const yellow = new THREE.MeshLambertMaterial({ color: 0xf0bd0f, flatShading: true });
-    const red = new THREE.MeshLambertMaterial({ color: 0xc4261d, flatShading: true });
-    const dark = new THREE.MeshLambertMaterial({ color: 0x1d2630, flatShading: true });
-    const grey = new THREE.MeshLambertMaterial({ color: 0x8b9196, flatShading: true });
-    const disc = new THREE.MeshBasicMaterial({ color: 0xcfd6dc, transparent: true, opacity: 0.16, depthWrite: false });
-    const g = this.group;
-
-    const add = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number, parent: THREE.Object3D = g) => {
-      const m = new THREE.Mesh(geo, mat);
-      m.position.set(x, y, z);
-      m.castShadow = true;
-      parent.add(m);
-      return m;
-    };
-    const along = (geo: THREE.BufferGeometry) => geo.rotateX(Math.PI / 2); // cylinder axis -> Z
-
-    // Fuselage: boat hull with a red keel, tapering up to the tail.
-    add(along(new THREE.CylinderGeometry(1.35, 1.35, 11, 10)), yellow, 0, 0, 1).scale.set(1, 1.15, 1);
-    add(new THREE.SphereGeometry(1.35, 10, 8), yellow, 0, 0, 6.5).scale.set(1, 1.15, 1.9);
-    add(along(new THREE.CylinderGeometry(1.35, 0.45, 7.5, 10)), yellow, 0, 0.55, -8.2).scale.set(1, 1.05, 1);
-    add(new THREE.BoxGeometry(2.3, 0.9, 12.5), red, 0, -1.25, 1.2);
-    add(new THREE.BoxGeometry(1.5, 0.7, 2.2), red, 0, -1.05, 7.6);
-    add(new THREE.BoxGeometry(2.1, 0.75, 1.9), dark, 0, 0.95, 7.2); // cockpit glazing
-
-    // High wing with red tips, engines on top, floats underneath.
-    add(new THREE.BoxGeometry(1.1, 1.3, 3), yellow, 0, 1.75, 0.6);
-    add(new THREE.BoxGeometry(25, 0.38, 3.3), yellow, 0, 2.3, 0.6);
-    for (const side of [-1, 1]) {
-      add(new THREE.BoxGeometry(2.2, 0.4, 3.3), red, side * 13.4, 2.3, 0.6);
-      add(along(new THREE.CylinderGeometry(0.72, 0.5, 4.2, 8)), yellow, side * 4.3, 3.05, 1.2);
-      add(along(new THREE.CylinderGeometry(0.74, 0.74, 0.5, 8)), grey, side * 4.3, 3.05, 3.3);
-      const prop = new THREE.Group();
-      prop.position.set(side * 4.3, 3.05, 3.75);
-      add(new THREE.BoxGeometry(4.3, 0.34, 0.1), dark, 0, 0, 0, prop);
-      add(new THREE.BoxGeometry(0.34, 4.3, 0.1), dark, 0, 0, 0, prop);
-      add(new THREE.CircleGeometry(2.2, 20), disc, 0, 0, 0.05, prop).castShadow = false;
-      add(new THREE.ConeGeometry(0.34, 0.8, 8).rotateX(Math.PI / 2), grey, 0, 0, 0.35, prop);
-      g.add(prop);
-      this.props.push(prop);
-      add(new THREE.BoxGeometry(0.22, 1.9, 0.6), yellow, side * 11.2, 1.25, 0.6);
-      add(along(new THREE.CapsuleGeometry(0.42, 2.2, 3, 8)), red, side * 11.2, 0.15, 0.6);
-    }
-
-    // Tail: fin with the tailplane set part-way up.
-    add(new THREE.BoxGeometry(0.32, 4.4, 2.7), yellow, 0, 3.1, -10.4);
-    add(new THREE.BoxGeometry(0.34, 1.1, 2.7), red, 0, 5.3, -10.4);
-    add(new THREE.BoxGeometry(9.5, 0.26, 2), yellow, 0, 3.7, -10.5);
+    // The control surfaces show what the aircraft is being asked to do, including easing itself level.
+    this.model.animate(dt, this.throttle, this.rollVel / ROLL_RATE, this.pitchVel / PITCH_RATE, this.yawStick);
   }
 }

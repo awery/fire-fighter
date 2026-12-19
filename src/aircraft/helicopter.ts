@@ -3,15 +3,17 @@ import { clamp, damp, smoothstep } from '../core/math.ts';
 import type { Controls } from '../input.ts';
 import { FOREST, SCOOP_DEPTH, heightAt, nearestNode, type World } from '../world/world.ts';
 import type { Flyer } from './flyer.ts';
+import { BUCKET, HeliModel, bucketRadius, buildBucket } from './heliModel.ts';
 
 const G = 9.81;
-/** Distance from the helicopter's reference point down to the bottom of the skids. */
-const SKIDS = 2.1;
+/** Distance from the helicopter's reference point down to the bottom of the wheels. */
+const WHEELS = 2.1;
 /** Cable length from the helicopter to the middle of the bucket. */
 const LINE = 13;
-const BUCKET_HALF = 1.2;
-/** Where the bucket's suspension lines meet the cable, measured up from the middle of the bucket. */
-const BUCKET_APEX = 3.5;
+/** Litres the bucket holds: a third more than the water bomber's tanks, to make up for being slower. */
+const CAPACITY = 8000;
+/** How far to the side the bucket lies when it is set down on the ground, clear of the fuel pods and wheels. */
+const TIPPED_ASIDE = 5.2;
 /** The furthest the bucket can swing out sideways, in metres (about 45 degrees). */
 const MAX_SWING = 9.2;
 /**
@@ -24,7 +26,7 @@ const MAX_TILT = 0.45;
 const MAX_BANK = 0.42;
 const CLIMB = 9; // m/s
 const DESCEND = 11;
-const FILL_RATE = 700; // litres per second
+const FILL_RATE = 1400; // litres per second
 const DROP_RATE = 1000;
 /** The bucket only fills when the helicopter is slower than this, in m/s. */
 const FILL_MAX_SPEED = 10;
@@ -38,26 +40,27 @@ const AREA_RADIUS = 5000;
 const CEILING = 1400;
 
 /**
- * Helicopter with a water bucket slung underneath, arcade handling: tilt to move,
- * it brakes to a hover and holds its height when the controls are released.
+ * Tandem-rotor heavy-lift helicopter with a big water bucket slung underneath, arcade
+ * handling: tilt to move, it brakes to a hover and holds its height when the controls are released.
  */
 export class Helicopter implements Flyer {
   readonly kind = 'heli';
   readonly group = new THREE.Group();
-  readonly solid = new THREE.Group();
+  private readonly model = new HeliModel();
+  readonly solid = this.model.root;
   readonly pos = new THREE.Vector3();
   readonly forward = new THREE.Vector3(0, 0, 1);
   readonly vel = new THREE.Vector3();
   readonly dropPoint = new THREE.Vector3();
   readonly dropSpread = 16;
-  readonly belly = SKIDS;
+  readonly belly = WHEELS;
   yaw = 0;
   pitch = 0;
   roll = 0;
   speed = 0;
   throttle = 0.55;
-  water = 4000;
-  readonly capacity = 4000;
+  water = CAPACITY;
+  readonly capacity = CAPACITY;
   vspeed = 0;
   clearance = 100;
   readonly onWater = false;
@@ -68,7 +71,7 @@ export class Helicopter implements Flyer {
   crashReason = '';
   released = 0;
   fillNote = '';
-  /** Resting on its skids. */
+  /** Resting on its wheels. */
   landed = false;
 
   private yawVel = 0;
@@ -77,39 +80,24 @@ export class Helicopter implements Flyer {
   /** Sideways offset of the bucket from straight below, and how fast it is swinging. */
   private readonly swing = new THREE.Vector2();
   private readonly swingVel = new THREE.Vector2();
-  private readonly rotor = new THREE.Group();
-  private readonly tailRotor = new THREE.Group();
+  /** How far the stick asks the helicopter to tilt, in radians: nose up, and to the right. */
+  private wantPitch = 0;
+  private wantRoll = 0;
   private readonly cable: THREE.Mesh;
-  private readonly bucket = new THREE.Group();
+  private readonly bucket: THREE.Group;
   /** Surface of the water in the bucket; sinks as it empties. */
   private readonly waterSurface: THREE.Mesh;
   private readonly up = new THREE.Vector3(0, 1, 0);
   private readonly tmp = new THREE.Vector3();
 
   constructor() {
-    this.buildBody();
-    // Open-topped bucket hanging from four lines that meet at the cable.
-    const orange = new THREE.MeshLambertMaterial({ color: 0xf07a1c, flatShading: true, side: THREE.DoubleSide });
-    const rope = new THREE.MeshLambertMaterial({ color: 0x22262a });
-    const shell = new THREE.Mesh(new THREE.CylinderGeometry(1.3, 0.95, BUCKET_HALF * 2, 12, 1, true), orange);
-    shell.castShadow = true;
-    const base = new THREE.Mesh(new THREE.CircleGeometry(0.95, 12).rotateX(Math.PI / 2), orange);
-    base.position.y = -BUCKET_HALF;
-    this.waterSurface = new THREE.Mesh(
-      new THREE.CircleGeometry(1, 12).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: 0x4d9fd6 }),
+    const { bucket, water } = buildBucket();
+    this.bucket = bucket;
+    this.waterSurface = water;
+    this.cable = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.06, 0.06, 1, 5),
+      new THREE.MeshLambertMaterial({ color: 0x22262c }),
     );
-    this.bucket.add(shell, base, this.waterSurface);
-    const apex = new THREE.Vector3(0, BUCKET_APEX, 0);
-    for (let i = 0; i < 4; i++) {
-      const a = Math.PI / 4 + (i * Math.PI) / 2;
-      const rim = new THREE.Vector3(Math.cos(a) * 1.3, BUCKET_HALF, Math.sin(a) * 1.3);
-      const line = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, rim.distanceTo(apex), 4), rope);
-      line.position.copy(rim).lerp(apex, 0.5);
-      line.quaternion.setFromUnitVectors(this.up, apex.clone().sub(rim).normalize());
-      this.bucket.add(line);
-    }
-    this.cable = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1, 5), rope);
     this.group.add(this.solid, this.cable, this.bucket);
   }
 
@@ -137,8 +125,10 @@ export class Helicopter implements Flyer {
 
     // Attitude follows the stick; a loaded helicopter answers more slowly.
     const response = 3.5 * (1 - 0.25 * load);
-    this.pitch = damp(this.pitch, c.pitch * MAX_TILT, response, dt);
-    this.roll = damp(this.roll, c.roll * MAX_BANK, response, dt);
+    this.wantPitch = c.pitch * MAX_TILT;
+    this.wantRoll = c.roll * MAX_BANK;
+    this.pitch = damp(this.pitch, this.wantPitch, response, dt);
+    this.roll = damp(this.roll, this.wantRoll, response, dt);
 
     // Velocity split into along-the-nose and sideways parts.
     const fx = Math.sin(this.yaw);
@@ -210,7 +200,7 @@ export class Helicopter implements Flyer {
     // Refill: hover with the bucket under water.
     this.groundUnderBucket = heightAt(world, this.pos.x + this.swing.x, this.pos.z + this.swing.y);
     const deep = this.groundUnderBucket < SCOOP_DEPTH;
-    const dipped = deep && this.pos.y - hang - BUCKET_HALF < -0.5;
+    const dipped = deep && this.pos.y - hang - BUCKET.half < -0.5;
     if (deep && this.water < this.capacity) {
       if (dipped && this.speed < FILL_MAX_SPEED) {
         this.scooping = true;
@@ -240,26 +230,26 @@ export class Helicopter implements Flyer {
 
   private resolveSurface(dt: number, world: World): void {
     const ground = heightAt(world, this.pos.x, this.pos.z);
-    const skids = this.pos.y - SKIDS;
+    const wheels = this.pos.y - WHEELS;
     this.landed = false;
     if (ground < 0) {
-      this.clearance = skids;
-      if (skids < 0.4) this.crash('Ditched in the water');
+      this.clearance = wheels;
+      if (wheels < 0.4) this.crash('Ditched in the water');
       return;
     }
-    this.clearance = skids - ground;
+    this.clearance = wheels - ground;
     if (world.biome[nearestNode(this.pos.x, this.pos.z)] === FOREST) {
-      if (skids < ground + TREE_TOPS) this.crash('Hit the trees');
+      if (wheels < ground + TREE_TOPS) this.crash('Hit the trees');
       return;
     }
-    if (skids > ground) return;
+    if (wheels > ground) return;
     if (this.speed > 8 || this.vel.y < -5) {
       this.crash('Hit the ground');
       return;
     }
-    // A gentle touchdown: sit on the skids.
+    // A gentle touchdown: sit on the wheels.
     this.landed = true;
-    this.pos.y = ground + SKIDS;
+    this.pos.y = ground + WHEELS;
     this.vel.y = Math.max(this.vel.y, 0);
     const grip = Math.exp(-4 * dt);
     this.vel.x *= grip;
@@ -275,18 +265,18 @@ export class Helicopter implements Flyer {
   private syncModel(dt: number, hang: number, deep: boolean): void {
     this.solid.position.copy(this.pos);
     this.solid.rotation.set(-this.pitch, this.yaw, this.roll, 'YXZ');
-    this.rotor.rotation.y += 34 * dt;
-    this.tailRotor.rotation.x += 60 * dt;
+    this.model.animate(dt, this.wantPitch - this.pitch, this.wantRoll - this.roll);
 
     // Bucket: straight down from the hook plus the swing, resting on whatever is underneath.
     const hookY = this.pos.y - 1.6;
     const b = this.bucket.position;
     b.set(this.pos.x + this.swing.x, this.pos.y - (hang || LINE), this.pos.z + this.swing.y);
-    const floor = deep ? -1.6 : Math.max(this.groundUnderBucket, 0) + 1.3;
+    // In water it sinks until it is just under; on the ground it lies on its side.
+    const floor = deep ? -(BUCKET.half + 0.4) : Math.max(this.groundUnderBucket, 0) + BUCKET.top;
     if (b.y < floor) {
       if (!deep) {
         // On the ground with the cable slack, it tips over beside the helicopter instead of sitting under the cabin.
-        const aside = Math.min((floor - b.y) * 0.5, 3.8);
+        const aside = Math.min((floor - b.y) * 0.5, TIPPED_ASIDE);
         b.x -= Math.cos(this.yaw) * aside;
         b.z += Math.sin(this.yaw) * aside;
       }
@@ -300,68 +290,15 @@ export class Helicopter implements Flyer {
     this.tmp.divideScalar(reach || 1);
     this.bucket.quaternion.setFromUnitVectors(this.up, this.tmp);
     this.cable.quaternion.copy(this.bucket.quaternion);
-    const length = Math.max(reach - BUCKET_APEX, 0.01);
+    const length = Math.max(reach - BUCKET.apex, 0.01);
     this.cable.scale.set(1, length, 1);
     this.cable.position.set(this.pos.x, hookY, this.pos.z).addScaledVector(this.tmp, -length / 2);
 
+    // The water's surface climbs the bucket as it fills, to a little short of the rim.
     const load = this.water / this.capacity;
-    const level = -BUCKET_HALF + 0.1 + 2.1 * load;
+    const level = -BUCKET.half + 0.1 + (BUCKET.half * 2 - 0.3) * load;
     this.waterSurface.visible = load > 0 && this.tmp.y > 0.6; // not when tipped over on the ground
     this.waterSurface.position.y = level;
-    this.waterSurface.scale.setScalar(0.95 + (0.35 * (level + BUCKET_HALF)) / (BUCKET_HALF * 2) - 0.02);
-  }
-
-  /** Nose points along +Z. Dimensions are in metres. */
-  private buildBody(): void {
-    const red = new THREE.MeshLambertMaterial({ color: 0xc4261d, flatShading: true });
-    const white = new THREE.MeshLambertMaterial({ color: 0xeeece4, flatShading: true });
-    const dark = new THREE.MeshLambertMaterial({ color: 0x1d2630, flatShading: true });
-    const grey = new THREE.MeshLambertMaterial({ color: 0x6f767c, flatShading: true });
-    const disc = new THREE.MeshBasicMaterial({
-      color: 0xcfd6dc,
-      transparent: true,
-      opacity: 0.13,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    const add = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number, parent: THREE.Object3D = this.solid) => {
-      const m = new THREE.Mesh(geo, mat);
-      m.position.set(x, y, z);
-      m.castShadow = true;
-      parent.add(m);
-      return m;
-    };
-    const along = (geo: THREE.BufferGeometry) => geo.rotateX(Math.PI / 2); // cylinder axis -> Z
-
-    // Cabin, glazed nose, engine cowling.
-    add(new THREE.BoxGeometry(2.5, 2.3, 5), red, 0, 0, 0.4);
-    add(new THREE.BoxGeometry(2.52, 0.5, 5.02), white, 0, -0.35, 0.4);
-    add(new THREE.SphereGeometry(1.25, 10, 8), red, 0, -0.1, 2.9).scale.set(1, 0.92, 1.25);
-    add(new THREE.BoxGeometry(2.2, 1.05, 1.5), dark, 0, 0.5, 3.0);
-    add(new THREE.BoxGeometry(1.7, 0.8, 3.4), white, 0, 1.5, -0.3);
-
-    // Tail boom, fin and tail rotor.
-    add(along(new THREE.CylinderGeometry(0.5, 0.24, 6.6, 8)), red, 0, 0.6, -5.3);
-    add(new THREE.BoxGeometry(0.25, 2.6, 1.3), white, 0, 1.5, -8.4);
-    add(new THREE.BoxGeometry(2.6, 0.14, 0.9), red, 0, 0.75, -7.2);
-    this.tailRotor.position.set(0.3, 1.9, -8.5);
-    add(new THREE.BoxGeometry(0.08, 2.7, 0.24), dark, 0, 0, 0, this.tailRotor);
-    add(new THREE.BoxGeometry(0.08, 0.24, 2.7), dark, 0, 0, 0, this.tailRotor);
-    this.solid.add(this.tailRotor);
-
-    // Main rotor: mast, four blades and a faint disc.
-    add(new THREE.CylinderGeometry(0.16, 0.16, 0.8, 6), grey, 0, 2.2, 0);
-    this.rotor.position.set(0, 2.65, 0);
-    add(new THREE.BoxGeometry(14, 0.08, 0.42), dark, 0, 0, 0, this.rotor);
-    add(new THREE.BoxGeometry(0.42, 0.08, 14), dark, 0, 0, 0, this.rotor);
-    add(new THREE.CircleGeometry(7, 28).rotateX(-Math.PI / 2), disc, 0, 0.02, 0, this.rotor).castShadow = false;
-    this.solid.add(this.rotor);
-
-    // Skids.
-    for (const side of [-1, 1]) {
-      add(along(new THREE.CylinderGeometry(0.1, 0.1, 5.2, 6)), grey, side * 1.35, -SKIDS + 0.1, 0.5);
-      add(new THREE.BoxGeometry(0.12, 1, 0.12), grey, side * 1.3, -1.55, 1.9);
-      add(new THREE.BoxGeometry(0.12, 1, 0.12), grey, side * 1.3, -1.55, -0.9);
-    }
+    this.waterSurface.scale.setScalar(bucketRadius(level) - 0.02);
   }
 }
