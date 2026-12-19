@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@fontsource/russo-one": "^5.3.1",
     "three": "^0.187.0"
   },
   "devDependencies": {

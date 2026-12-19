@@ -22,6 +22,8 @@ export class FxLayer {
   private readonly target: THREE.WebGLRenderTarget;
   private readonly smooth: THREE.WebGLRenderTarget;
   private readonly depthOnly = new THREE.MeshBasicMaterial({ colorWrite: false });
+  /** For stand-ins that are open, so their insides show. */
+  private readonly depthOnlyOpen = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide });
   private readonly quadScene = new THREE.Scene();
   private readonly quadCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private readonly quadMesh: THREE.Mesh;
@@ -103,7 +105,9 @@ export class FxLayer {
    */
   addOccluder(object: THREE.Object3D): void {
     object.traverse((o) => {
-      if (o instanceof THREE.Mesh) o.material = this.depthOnly;
+      if (!(o instanceof THREE.Mesh)) return;
+      const open = !Array.isArray(o.material) && o.material.side === THREE.DoubleSide;
+      o.material = open ? this.depthOnlyOpen : this.depthOnly;
     });
     this.scene.add(object);
   }

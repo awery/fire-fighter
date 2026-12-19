@@ -10,76 +10,180 @@
   <body>
     <canvas id="game"></canvas>
 
+    <!-- The small pictures used on the screens below. -->
+    <svg class="sprite" aria-hidden="true">
+      <symbol id="i-flame" viewBox="0 0 24 24"><path d="M12.4 1.5c.6 4.2 5.6 6 5.6 12a6 6 0 0 1-12 0c0-2.7 1.6-3.9 2.5-6.3.9 1.8 2 2 3.9-5.7z" /></symbol>
+      <symbol id="i-drop" viewBox="0 0 24 24"><path d="M12 2s-7 8.3-7 13a7 7 0 0 0 14 0c0-4.7-7-13-7-13z" /></symbol>
+      <symbol id="i-house" viewBox="0 0 24 24"><path d="M12 2.5 22 11.5h-3V21H5v-9.5H2z" /></symbol>
+      <symbol id="i-tree" viewBox="0 0 24 24"><path d="M12 2l6 8h-3l4.5 6H14v5h-4v-5H4.5L9 10H6z" /></symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="3" />
+        <path d="M12 7.5V12l3 2" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+      </symbol>
+      <symbol id="i-wind" viewBox="0 0 24 24">
+        <path d="M2 8h10.5a2.75 2.75 0 1 0-2.75-2.75M2 12.5h16.25a2.75 2.75 0 1 1-2.75 2.75M2 17h6.5a2.25 2.25 0 1 1-2.25 2.25" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+      </symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M2 9.5h10.5V4L23 12l-10.5 8v-5.5H2z" /></symbol>
+      <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 1.8l3.1 6.6 7.2.9-5.3 5 1.4 7.1L12 17.9l-6.4 3.5L7 14.3l-5.3-5 7.2-.9z" /></symbol>
+    </svg>
+
+    <!-- What is on screen while flying. -->
     <div id="hud" hidden>
-      <section id="mission" class="panel">
+      <section id="mission" class="plate">
         <h2>Protect the village</h2>
+        <div id="m-village" aria-hidden="true"></div>
         <dl>
-          <div><dt>Time left</dt><dd id="m-time">–</dd></div>
-          <div><dt>Flames</dt><dd id="m-burning">–</dd></div>
-          <div><dt>Burnt</dt><dd id="m-burnt">–</dd></div>
-          <div><dt>Houses</dt><dd id="m-houses">–</dd></div>
+          <div><dt><svg class="sign"><use href="#i-house" /></svg>Houses</dt><dd id="m-houses">–</dd></div>
+          <div class="flames"><dt><svg class="sign"><use href="#i-flame" /></svg>Flames</dt><dd id="m-burning">–</dd></div>
+          <div class="burnt"><dt><svg class="sign"><use href="#i-tree" /></svg>Burnt</dt><dd id="m-burnt">–</dd></div>
         </dl>
       </section>
 
-      <div id="toast" class="panel" hidden></div>
+      <div id="clock"><small>Reinforcements in</small><b id="m-time" aria-live="off"></b></div>
+      <div id="toast" hidden><b>Radio</b><p id="toast-text"></p></div>
+      <div id="pop" hidden></div>
       <div id="warning" hidden></div>
+      <div id="banner" hidden><b id="banner-title"></b><span id="banner-text"></span></div>
 
-      <section id="instruments" class="panel">
+      <section id="instruments" class="plate">
         <canvas id="gauges" role="img" aria-label="Flight instruments: airspeed, artificial horizon, altimeter, throttle, compass and vertical speed"></canvas>
       </section>
 
-      <section id="tank" class="panel">
-        <div class="tank-head"><span class="label">Water</span><span id="t-state"></span><span id="t-litres">0 L</span></div>
-        <div class="bar big"><i id="t-fill"></i></div>
+      <section id="tank" class="plate">
+        <svg class="sign"><use href="#i-drop" /></svg>
+        <div class="tank-body">
+          <div class="tank-head"><span class="label">Water</span><b id="t-state"></b><span id="t-litres">0 L</span></div>
+          <div class="bar"><i id="t-fill"></i></div>
+        </div>
       </section>
 
-      <section id="map" class="panel">
+      <section id="map" class="plate">
         <canvas id="minimap" width="440" height="440"></canvas>
-        <div id="map-legend"><span id="wind-text"></span></div>
+        <!-- The wind: its sign, an arrow that points where it blows, and its speed. -->
+        <div id="wind">
+          <svg class="sign"><use href="#i-wind" /></svg>
+          <svg class="sign" id="wind-arrow"><use href="#i-arrow" /></svg>
+          <b id="wind-text"></b>
+        </div>
       </section>
 
       <div id="hint">
-        <kbd data-code="KeyH"></kbd> controls · <kbd data-code="KeyP"></kbd> pause · <kbd data-code="KeyM"></kbd> sound
+        <span><kbd data-code="KeyH"></kbd>Controls</span>
+        <span><kbd data-code="KeyP"></kbd>Pause</span>
+        <span><kbd data-code="KeyM"></kbd>Sound</span>
       </div>
     </div>
 
-    <div id="overlay">
-      <div class="card">
-        <h1 id="o-title">Fire Fighter</h1>
-        <p id="o-text"></p>
-        <div id="o-stats" hidden></div>
-        <div id="o-choice" role="radiogroup" aria-label="Aircraft">
-          <button type="button" class="craft" data-craft="plane" role="radio" aria-checked="true">
-            <b>Water bomber</b>
-            <span>6,000 L. Fast. Refills by skimming the lake or the sea.</span>
-          </button>
-          <button type="button" class="craft" data-craft="heli" role="radio" aria-checked="false">
-            <b>Heavy helicopter</b>
-            <span>8,000 L bucket. Hovers. Refills by dipping the bucket. Slower, but precise.</span>
-          </button>
+    <!-- The screens before, between and after the flying. -->
+    <div id="menu" data-screen="title">
+      <div id="title">
+        <h1 class="logo" aria-label="Fire Fighter">
+          <span class="logo-fire" data-text="Fire" aria-hidden="true">Fire</span>
+          <span class="logo-fighter" data-text="Fighter" aria-hidden="true">Fighter</span>
+          <i class="logo-bit ember ember-1"></i>
+          <i class="logo-bit ember ember-2"></i>
+          <i class="logo-bit ember ember-3"></i>
+          <i class="logo-bit drop drop-1"></i>
+          <i class="logo-bit drop drop-2"></i>
+          <i class="logo-bit drop drop-3"></i>
+        </h1>
+
+        <section class="panel briefing">
+          <h2><span>Mission</span></h2>
+          <p>A wildfire is burning in the forest, and the wind is pushing it toward the village. Drop water on the flames, refill on the lake or the sea, and stop the fire before it reaches the houses.</p>
+          <ul class="goals">
+            <li><svg class="sign"><use href="#i-flame" /></svg>Put the fire out</li>
+            <li><svg class="sign"><use href="#i-house" /></svg>Lose <b id="g-houses">5</b> houses and the village is lost</li>
+            <li><svg class="sign"><use href="#i-clock" /></svg>Reinforcements arrive in <b id="g-time">14:00</b></li>
+          </ul>
+        </section>
+
+        <section class="hangar">
+          <h3>Choose your aircraft <span class="keys"><kbd data-code="ArrowLeft"></kbd><kbd data-code="ArrowRight"></kbd></span></h3>
+          <div id="crafts" role="radiogroup" aria-label="Aircraft">
+            <button type="button" class="craft" data-craft="plane" role="radio" aria-checked="true">
+              <span class="portrait"><img alt="" data-portrait="plane" /></span>
+              <b>Water bomber</b>
+              <small>Fast. Skims the lake or the sea to refill.</small>
+              <span class="stats">
+                <span>Water</span><i class="pips" style="--n: 4"></i><span data-capacity="plane"></span>
+                <span>Speed</span><i class="pips" style="--n: 5"></i><span></span>
+                <span>Precision</span><i class="pips" style="--n: 2"></i><span></span>
+              </span>
+              <em class="best" data-best="plane" hidden></em>
+            </button>
+            <button type="button" class="craft" data-craft="heli" role="radio" aria-checked="false">
+              <span class="portrait"><img alt="" data-portrait="heli" /></span>
+              <b>Heavy helicopter</b>
+              <small>Hovers. Dips its bucket to refill.</small>
+              <span class="stats">
+                <span>Water</span><i class="pips" style="--n: 5"></i><span data-capacity="heli"></span>
+                <span>Speed</span><i class="pips" style="--n: 2"></i><span></span>
+                <span>Precision</span><i class="pips" style="--n: 5"></i><span></span>
+              </span>
+              <em class="best" data-best="heli" hidden></em>
+            </button>
+          </div>
+        </section>
+
+        <button id="start" type="button" class="primary big">Start mission <kbd data-code="Enter"></kbd></button>
+      </div>
+
+      <div id="pause" class="panel" hidden>
+        <h2><span>Paused</span></h2>
+        <div class="buttons">
+          <button id="resume" type="button" class="primary big">Resume <kbd data-code="KeyP"></kbd></button>
+          <button id="quit" type="button">Quit mission</button>
         </div>
-        <div id="o-controls">
-          <h3>Controls</h3>
-          <table data-for="plane">
-            <tr><td><kbd data-code="ArrowDown"></kbd> <kbd data-code="ArrowUp"></kbd> or <kbd data-code="KeyS"></kbd> <kbd data-code="KeyW"></kbd></td><td>Nose up / nose down <span class="dim">(<kbd data-code="KeyI"></kbd> swaps them)</span></td></tr>
-            <tr><td><kbd data-code="ArrowLeft"></kbd> <kbd data-code="ArrowRight"></kbd> or <kbd data-code="KeyA"></kbd> <kbd data-code="KeyD"></kbd></td><td>Bank left / right to turn</td></tr>
-            <tr><td><kbd data-code="KeyQ"></kbd> <kbd data-code="KeyE"></kbd></td><td>Rudder, for small corrections</td></tr>
-            <tr><td><kbd data-code="KeyR"></kbd> <kbd data-code="KeyF"></kbd></td><td>Throttle up / down</td></tr>
-            <tr><td><kbd data-code="Space"></kbd></td><td>Hold to drop water</td></tr>
-            <tr><td><kbd data-code="KeyZ"></kbd> <kbd data-code="KeyX"></kbd> <kbd data-code="KeyC"></kbd></td><td>Look from the left / front / right <span class="dim">(tap to keep)</span></td></tr>
-          </table>
-          <p class="dim" data-for="plane">To refill, descend gently onto the lake or the sea and skim the surface, wings level. A gamepad works too.</p>
-          <table data-for="heli" hidden>
-            <tr><td><kbd data-code="ArrowUp"></kbd> <kbd data-code="ArrowDown"></kbd> or <kbd data-code="KeyW"></kbd> <kbd data-code="KeyS"></kbd></td><td>Tilt forward to fly / back to slow down</td></tr>
-            <tr><td><kbd data-code="ArrowLeft"></kbd> <kbd data-code="ArrowRight"></kbd> or <kbd data-code="KeyA"></kbd> <kbd data-code="KeyD"></kbd></td><td>Bank: turns when moving, slides sideways in the hover</td></tr>
-            <tr><td><kbd data-code="KeyQ"></kbd> <kbd data-code="KeyE"></kbd></td><td>Turn on the spot</td></tr>
-            <tr><td><kbd data-code="KeyR"></kbd> <kbd data-code="KeyF"></kbd></td><td>Climb / descend <span class="dim">(height holds when released)</span></td></tr>
-            <tr><td><kbd data-code="Space"></kbd></td><td>Hold to release water; tap for small drops</td></tr>
-            <tr><td><kbd data-code="KeyZ"></kbd> <kbd data-code="KeyX"></kbd> <kbd data-code="KeyC"></kbd></td><td>Look from the left / front / right <span class="dim">(tap to keep)</span></td></tr>
-          </table>
-          <p class="dim" data-for="heli" hidden>Let go of everything and it brakes to a hover. To refill, hover over the lake or the sea and descend until the bucket is under water. A gamepad works too.</p>
+      </div>
+
+      <aside id="controls" class="panel">
+        <h3>Controls</h3>
+        <div class="key-list" data-for="plane">
+          <span class="keys"><kbd data-code="ArrowDown"></kbd><kbd data-code="ArrowUp"></kbd><i>or</i><kbd data-code="KeyS"></kbd><kbd data-code="KeyW"></kbd></span>
+          <span>Nose up / nose down <small>(<kbd data-code="KeyI"></kbd> swaps them)</small></span>
+          <span class="keys"><kbd data-code="ArrowLeft"></kbd><kbd data-code="ArrowRight"></kbd><i>or</i><kbd data-code="KeyA"></kbd><kbd data-code="KeyD"></kbd></span>
+          <span>Bank left / right to turn</span>
+          <span class="keys"><kbd data-code="KeyQ"></kbd><kbd data-code="KeyE"></kbd></span>
+          <span>Rudder, for small corrections</span>
+          <span class="keys"><kbd data-code="KeyR"></kbd><kbd data-code="KeyF"></kbd></span>
+          <span>Throttle up / down</span>
+          <span class="keys"><kbd data-code="Space"></kbd></span>
+          <span>Hold to drop water</span>
+          <span class="keys"><kbd data-code="KeyZ"></kbd><kbd data-code="KeyX"></kbd><kbd data-code="KeyC"></kbd></span>
+          <span>Look from the left / front / right <small>(tap to keep)</small></span>
+          <p class="keys-note">To refill, descend gently onto the lake or the sea and skim the surface, wings level. A gamepad works too.</p>
         </div>
-        <button id="o-button" type="button">Start mission</button>
+        <div class="key-list" data-for="heli" hidden>
+          <span class="keys"><kbd data-code="ArrowUp"></kbd><kbd data-code="ArrowDown"></kbd><i>or</i><kbd data-code="KeyW"></kbd><kbd data-code="KeyS"></kbd></span>
+          <span>Tilt forward to fly / back to slow down</span>
+          <span class="keys"><kbd data-code="ArrowLeft"></kbd><kbd data-code="ArrowRight"></kbd><i>or</i><kbd data-code="KeyA"></kbd><kbd data-code="KeyD"></kbd></span>
+          <span>Bank: turns when moving, slides sideways in the hover</span>
+          <span class="keys"><kbd data-code="KeyQ"></kbd><kbd data-code="KeyE"></kbd></span>
+          <span>Turn on the spot</span>
+          <span class="keys"><kbd data-code="KeyR"></kbd><kbd data-code="KeyF"></kbd></span>
+          <span>Climb / descend <small>(height holds when released)</small></span>
+          <span class="keys"><kbd data-code="Space"></kbd></span>
+          <span>Hold to release water; tap for small drops</span>
+          <span class="keys"><kbd data-code="KeyZ"></kbd><kbd data-code="KeyX"></kbd><kbd data-code="KeyC"></kbd></span>
+          <span>Look from the left / front / right <small>(tap to keep)</small></span>
+          <p class="keys-note">Let go of everything and it brakes to a hover. To refill, hover over the lake or the sea and descend until the bucket is under water. A gamepad works too.</p>
+        </div>
+      </aside>
+
+      <div id="results" class="panel" hidden>
+        <div id="r-stars" class="stars" role="img">
+          <svg class="sign"><use href="#i-star" /></svg>
+          <svg class="sign"><use href="#i-star" /></svg>
+          <svg class="sign"><use href="#i-star" /></svg>
+        </div>
+        <h2 id="r-title"></h2>
+        <p id="r-text"></p>
+        <div id="r-stats"></div>
+        <p id="r-best" hidden>New best with this aircraft!</p>
+        <div class="buttons">
+          <button id="again" type="button" class="primary big">Fly again <kbd data-code="Enter"></kbd></button>
+        </div>
       </div>
     </div>
 

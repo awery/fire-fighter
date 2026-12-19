@@ -43,6 +43,8 @@ export class Input {
   invertPitch = false;
   private readonly down = new Set<string>();
   private readonly pressed = new Set<string>();
+  /** The gamepad buttons that were down at the end of the last frame. */
+  private readonly padDown = new Set<number>();
   /** The look asked for now and when that began, the one held on the gamepad, and the view a tap has left on. */
   private lookHeld: Look | null = null;
   private lookSince = 0;
@@ -78,8 +80,21 @@ export class Input {
     return this.pressed.has(code);
   }
 
+  /** True once per press of a gamepad button, numbered as in the standard layout. */
+  padPressed(button: number): boolean {
+    return !this.padDown.has(button) && (this.pad()?.buttons[button]?.pressed ?? false);
+  }
+
   endFrame(): void {
     this.pressed.clear();
+    this.padDown.clear();
+    this.pad()?.buttons.forEach((button, i) => {
+      if (button.pressed) this.padDown.add(i);
+    });
+  }
+
+  private pad(): Gamepad | null | undefined {
+    return navigator.getGamepads?.().find((p) => p && p.connected);
   }
 
   toggleInvert(): void {
@@ -98,7 +113,7 @@ export class Input {
    */
   look(): Look | null {
     // The keyboard reports its own presses; the gamepad has to be asked.
-    const pad = navigator.getGamepads?.().find((p) => p && p.connected);
+    const pad = this.pad();
     const on = (button: number) => pad?.buttons[button]?.pressed ?? false;
     const held: Look | null = on(14) ? 'left' : on(12) ? 'front' : on(15) ? 'right' : null;
     if (held !== this.padLook) {
@@ -134,7 +149,7 @@ export class Input {
     let throttle = axis(k.has('KeyR') || k.has('ShiftLeft'), k.has('KeyF'));
     let drop = k.has('Space');
 
-    const pad = navigator.getGamepads?.().find((p) => p && p.connected);
+    const pad = this.pad();
     if (pad) {
       const dead = (v: number) => (Math.abs(v) < 0.12 ? 0 : v);
       const px = dead(pad.axes[0] ?? 0);

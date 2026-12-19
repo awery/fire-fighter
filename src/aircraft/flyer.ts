@@ -9,8 +9,11 @@ export interface Flyer {
   readonly kind: FlyerKind;
   /** Everything that belongs to the aircraft; add it to the scene. */
   readonly group: THREE.Object3D;
-  /** The rigid airframe. A copy of it hides smoke and flames that are behind the aircraft. */
-  readonly solid: THREE.Object3D;
+  /**
+   * The solid parts, each of which moves as one piece: the airframe, and anything that hangs from it.
+   * Copies of them hide the smoke and flames that are behind the aircraft.
+   */
+  readonly solids: readonly THREE.Object3D[];
   readonly pos: THREE.Vector3;
   /** Direction the nose points. */
   readonly forward: THREE.Vector3;
@@ -47,5 +50,10 @@ export interface Flyer {
   /** Short prompt for the water gauge while refilling, such as "LOWER". Empty when there is nothing to say. */
   fillNote: string;
   place(x: number, y: number, z: number, yaw: number): void;
+  /**
+   * On show before a mission: keep the propellers or rotors turning and sway a little, where
+   * it was placed. It leaves nothing behind that the first `update` does not set again.
+   */
+  show(dt: number): void;
   update(dt: number, c: Controls, world: World): void;
 }

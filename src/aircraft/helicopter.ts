@@ -47,7 +47,8 @@ export class Helicopter implements Flyer {
   readonly kind = 'heli';
   readonly group = new THREE.Group();
   private readonly model = new HeliModel();
-  readonly solid = this.model.root;
+  private readonly airframe = this.model.root;
+  readonly solids: THREE.Object3D[];
   readonly pos = new THREE.Vector3();
   readonly forward = new THREE.Vector3(0, 0, 1);
   readonly vel = new THREE.Vector3();
@@ -89,16 +90,18 @@ export class Helicopter implements Flyer {
   private readonly waterSurface: THREE.Mesh;
   private readonly up = new THREE.Vector3(0, 1, 0);
   private readonly tmp = new THREE.Vector3();
+  private showClock = 0;
 
   constructor() {
     const { bucket, water } = buildBucket();
     this.bucket = bucket;
     this.waterSurface = water;
     this.cable = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.06, 0.06, 1, 5),
+      new THREE.CylinderGeometry(0.08, 0.08, 1, 5),
       new THREE.MeshLambertMaterial({ color: 0x22262c }),
     );
-    this.group.add(this.solid, this.cable, this.bucket);
+    this.group.add(this.airframe, this.cable, this.bucket);
+    this.solids = [this.airframe, this.cable, this.bucket];
   }
 
   place(x: number, y: number, z: number, yaw: number): void {
@@ -112,6 +115,14 @@ export class Helicopter implements Flyer {
     this.swing.set(0, 0);
     this.swingVel.set(0, 0);
     this.syncModel(0, 0, false);
+  }
+
+  show(dt: number): void {
+    this.showClock += dt;
+    const nod = 0.03 + Math.sin(this.showClock * 0.8) * 0.02;
+    const sway = Math.sin(this.showClock * 0.55) * 0.03;
+    this.airframe.rotation.set(nod, this.yaw, sway, 'YXZ');
+    this.model.animate(dt, 0, 0);
   }
 
   update(dt: number, c: Controls, world: World): void {
@@ -263,8 +274,8 @@ export class Helicopter implements Flyer {
   }
 
   private syncModel(dt: number, hang: number, deep: boolean): void {
-    this.solid.position.copy(this.pos);
-    this.solid.rotation.set(-this.pitch, this.yaw, this.roll, 'YXZ');
+    this.airframe.position.copy(this.pos);
+    this.airframe.rotation.set(-this.pitch, this.yaw, this.roll, 'YXZ');
     this.model.animate(dt, this.wantPitch - this.pitch, this.wantRoll - this.roll);
 
     // Bucket: straight down from the hook plus the swing, resting on whatever is underneath.

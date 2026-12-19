@@ -47,7 +47,7 @@ export class Aircraft implements Flyer {
   readonly kind = 'plane';
   private readonly model = new BomberModel();
   readonly group = this.model.root;
-  readonly solid = this.group;
+  readonly solids = [this.group];
   readonly pos = new THREE.Vector3();
   readonly forward = new THREE.Vector3(0, 0, 1);
   readonly vel = new THREE.Vector3();
@@ -81,6 +81,7 @@ export class Aircraft implements Flyer {
   private rollVel = 0;
   /** The rudder pedals, -1 to 1. */
   private yawStick = 0;
+  private showClock = 0;
 
   /** Speed below which the aircraft stops flying. Rises with the weight of water aboard. */
   get stallSpeed(): number {
@@ -96,6 +97,14 @@ export class Aircraft implements Flyer {
     this.vel.copy(this.forward).multiplyScalar(this.speed);
     this.dropPoint.copy(this.pos);
     this.syncModel(0);
+  }
+
+  show(dt: number): void {
+    this.showClock += dt;
+    const nod = Math.sin(this.showClock * 0.9) * 0.025;
+    const sway = Math.sin(this.showClock * 0.6) * 0.07;
+    this.group.rotation.set(nod, this.yaw, sway, 'YXZ');
+    this.model.animate(dt, this.throttle, 0, 0, 0);
   }
 
   update(dt: number, c: Controls, world: World): void {

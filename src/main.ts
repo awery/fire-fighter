@@ -7,10 +7,12 @@ import { angleDelta, clamp, damp, lerp, mulberry32, smoothstep } from './core/ma
 import { Effects, WATER_FALL } from './fx/effects.ts';
 import { Input, labelKeys, type Look } from './input.ts';
 import { FxLayer } from './render/fxLayer.ts';
+import { portrait } from './render/portrait.ts';
 import { Environment, Trees, VillageView } from './render/scenery.ts';
 import { TerrainView, computeBaseColors } from './render/terrain.ts';
 import { FIRE, FireSim } from './sim/fire.ts';
-import { Hud } from './ui/hud.ts';
+import { Hud, type Tone } from './ui/hud.ts';
+import { Menu } from './ui/menu.ts';
 import { CELL, SCOOP_DEPTH, generateWorld, heightAt } from './world/world.ts';
 
 /** Reinforcements arrive after this many seconds; holding the village until then is a (lesser) success. */
@@ -21,6 +23,13 @@ const HOUSES_TO_FAIL = 5;
 const CREW_THRESHOLD = 5;
 
 type State = 'briefing' | 'playing' | 'paused' | 'ended';
+/** How a mission ends: the fire out, relieved when time runs out, the village lost, or the aircraft. */
+type Outcome = 'out' | 'relieved' | 'village' | 'crashed';
+interface Ending {
+  outcome: Outcome;
+  title: string;
+  text: string;
+}
 
 const params = new URLSearchParams(location.search);
 const seed = Number(params.get('seed')) || 11;
@@ -50,21 +59,23 @@ const crafts: Record<FlyerKind, Flyer> = { plane: new Aircraft(), heli: new Heli
 let craft: Flyer = crafts.plane;
 scene.add(terrain.mesh, trees.mesh, village.group, crafts.plane.group, crafts.heli.group);
 
-// Particles are drawn separately at low resolution (see FxLayer). The terrain and a copy of
-// the aircraft stand in as solid shapes there, so smoke behind a hill or the aircraft stays hidden.
+// Particles are drawn separately at low resolution (see FxLayer). The terrain and copies of the
+// aircraft's solid parts stand in there, so smoke behind a hill, the aircraft or its bucket stays hidden.
 const fxLayer = new FxLayer(env.horizon, env.fog);
 const fx = new Effects(fxLayer.scene, world, fire);
 fxLayer.addOccluder(new THREE.Mesh(terrain.mesh.geometry));
-const ghosts = {} as Record<FlyerKind, THREE.Object3D>;
-for (const kind of ['plane', 'heli'] as const) {
-  const ghost = crafts[kind].solid.clone();
-  for (const o of [...ghost.children]) {
-    // Keep only the solid parts: the see-through propeller and rotor discs must not hide anything.
-    if (!(o instanceof THREE.Mesh)) ghost.remove(o);
+const ghosts: { flyer: Flyer; part: THREE.Object3D; copy: THREE.Object3D }[] = [];
+for (const flyer of Object.values(crafts)) {
+  for (const part of flyer.solids) {
+    const copy = part.clone();
+    for (const o of [...copy.children]) {
+      // Keep only what is solid: the see-through propeller and rotor discs must not hide anything.
+      if (!(o instanceof THREE.Mesh)) copy.remove(o);
+    }
+    copy.matrixAutoUpdate = false;
+    fxLayer.addOccluder(copy);
+    ghosts.push({ flyer, part, copy });
   }
-  ghost.matrixAutoUpdate = false;
-  fxLayer.addOccluder(ghost);
-  ghosts[kind] = ghost;
 }
 
 // Ring on the ground showing where water released now would land, with a dot at its centre.
@@ -88,6 +99,7 @@ reticle.visible = false;
 fxLayer.overlay.add(reticle);
 
 const hud = new Hud(world, baseColors);
+const menu = new Menu();
 const input = new Input();
 const audio = new GameAudio();
 void labelKeys(document);
@@ -99,8 +111,7 @@ function selectCraft(kind: FlyerKind): void {
   crafts.plane.group.visible = kind === 'plane';
   crafts.heli.group.visible = kind === 'heli';
   hud.setAircraft(kind);
-  document.querySelectorAll<HTMLElement>('.craft').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.craft === kind)));
-  document.querySelectorAll<HTMLElement>('[data-for]').forEach((e) => (e.hidden = e.dataset.for !== kind));
+  menu.pick(kind);
   try {
     localStorage.setItem('craft', kind);
   } catch {
@@ -116,6 +127,19 @@ function syncFireVisuals(): void {
 }
 syncFireVisuals();
 
+let state: State = 'briefing';
+
+/**
+ * On the title screen the menu has the left of the window, so the aircraft on show is drawn
+ * to the right of the middle, and a little above it. Everywhere else the view is centred.
+ */
+function frameView(): void {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  if (state === 'briefing' && w > 820 && w > h) camera.setViewOffset(w, h, -0.2 * w, 0.09 * h, w, h);
+  else camera.clearViewOffset();
+}
+
 function resize(): void {
   const w = window.innerWidth;
   const h = window.innerHeight;
@@ -124,12 +148,12 @@ function resize(): void {
   fxLayer.setSize(buffer.x, buffer.y);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
+  frameView();
 }
 window.addEventListener('resize', resize);
 resize();
 
 // --- Mission state ----------------------------------------------------------
-let state: State = 'briefing';
 let elapsed = 0;
 let drops = 0;
 let wasDropping = false;
@@ -137,7 +161,10 @@ let wasDropping = false;
 let dropReport = -1;
 let quenchedBefore = 0;
 let endTimer = -1;
-let pendingEnd: { title: string; text: string } | null = null;
+let pendingEnd: Ending | null = null;
+/** The press that started or resumed the mission is still down: it must not also let water go. */
+let holdFire = false;
+/** How far round the aircraft the title screen's camera has gone, in radians. */
 let orbit = 0;
 const told = new Set<string>();
 let houseAlarm = 0;
@@ -148,53 +175,41 @@ function tellOnce(key: string, text: string, seconds = 7): void {
   hud.toast(text, seconds);
 }
 
-// --- Overlay (briefing, pause, results) -------------------------------------
-const overlay = document.getElementById('overlay') as HTMLElement;
-const oTitle = document.getElementById('o-title') as HTMLElement;
-const oText = document.getElementById('o-text') as HTMLElement;
-const oStats = document.getElementById('o-stats') as HTMLElement;
-const oControls = document.getElementById('o-controls') as HTMLElement;
-const oButton = document.getElementById('o-button') as HTMLButtonElement;
-const oChoice = document.getElementById('o-choice') as HTMLElement;
-
-function showOverlay(title: string, text: string, button: string, controls: boolean, stats?: [string, string][], choice = false): void {
-  oChoice.hidden = !choice;
-  oTitle.textContent = title;
-  oText.textContent = text;
-  oText.hidden = text === '';
-  oButton.textContent = button;
-  oControls.hidden = !controls;
-  oStats.hidden = !stats;
-  if (stats) {
-    oStats.replaceChildren(
-      ...stats.map(([value, label]) => {
-        const box = document.createElement('div');
-        const b = document.createElement('b');
-        b.textContent = value;
-        const s = document.createElement('span');
-        s.textContent = label;
-        box.append(b, s);
-        return box;
-      }),
-    );
-  }
-  overlay.hidden = false;
-  oButton.focus();
+function clockText(seconds: number): string {
+  return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
 }
 
-showOverlay(
-  'Fire Fighter',
-  `A wildfire is burning in the forest and the wind is pushing it toward the village. Choose your aircraft, drop water on the flames, refill on the lake or the sea, and stop the fire before it reaches the houses. Reinforcements arrive in ${TIME_LIMIT / 60} minutes.`,
-  'Start mission',
-  true,
-  undefined,
-  true,
-);
+// --- Records ----------------------------------------------------------------
+/** The best mission flown with an aircraft on this map: its stars, and how long it took, in seconds. */
+interface Best {
+  stars: number;
+  time: number;
+}
 
-oChoice.addEventListener('click', (e) => {
-  const button = (e.target as HTMLElement).closest<HTMLElement>('.craft');
-  if (button && state === 'briefing') selectCraft(button.dataset.craft === 'heli' ? 'heli' : 'plane');
-});
+function readBest(kind: FlyerKind): Best | null {
+  try {
+    const best: unknown = JSON.parse(localStorage.getItem(`best:${seed}:${kind}`) ?? 'null');
+    if (best && typeof best === 'object' && 'stars' in best && 'time' in best) {
+      const { stars, time } = best;
+      if (typeof stars === 'number' && typeof time === 'number') return { stars: clamp(Math.round(stars), 0, 3), time };
+    }
+  } catch {
+    // No storage, or nothing usable in it.
+  }
+  return null;
+}
+
+function bestText(best: Best | null): string {
+  return best ? `Best ${'★'.repeat(best.stars)}${'☆'.repeat(3 - best.stars)} ${clockText(best.time)}` : '';
+}
+
+// --- Menus (title, pause, results) ------------------------------------------
+menu.setGoals(HOUSES_TO_FAIL, TIME_LIMIT);
+for (const kind of ['plane', 'heli'] as const) {
+  // The airframe, seen from in front and to its left.
+  const picture = portrait(renderer, crafts[kind].solids[0], 640, 360, new THREE.Vector3(25, 9, 33), new THREE.Vector3(0, 1.2, -0.8), 19);
+  menu.describe(kind, crafts[kind].capacity, picture, bestText(readBest(kind)));
+}
 {
   let remembered: string | null = null;
   try {
@@ -205,52 +220,87 @@ oChoice.addEventListener('click', (e) => {
   const wanted = params.get('craft') ?? remembered;
   selectCraft(wanted === 'heli' ? 'heli' : 'plane');
 }
+menu.showTitle();
 
-oButton.addEventListener('click', () => {
-  if (state === 'briefing') {
-    audio.start();
-    overlay.hidden = true;
-    hud.show(true);
-    state = 'playing';
-    snapCamera = true;
-    hud.toast(
-      craft.kind === 'heli'
-        ? 'Follow the smoke. Tilt forward to fly; over the flames, hold Space to release — the white ring shows where the water will land.'
-        : 'Follow the smoke. Fly over the flames and hold Space to drop — the white ring shows where the water will land.',
-      9,
-    );
-  } else if (state === 'paused') {
-    audio.start();
-    overlay.hidden = true;
-    state = 'playing';
-  } else if (state === 'ended') {
-    location.reload();
-  }
-});
+menu.onPick = (kind) => {
+  if (state === 'briefing') selectCraft(kind);
+};
+menu.onStart = () => {
+  if (state !== 'briefing') return;
+  audio.start();
+  menu.hide();
+  hud.show(true);
+  state = 'playing';
+  snapCamera = true;
+  holdFire = true;
+  frameView();
+  hud.banner('Mission start', 'Protect the village', 'plain', 2.2);
+  hud.toast(
+    craft.kind === 'heli'
+      ? 'Follow the smoke. Tilt forward to fly; over the flames, hold Space to release — the white ring shows where the water will land.'
+      : 'Follow the smoke. Fly over the flames and hold Space to drop — the white ring shows where the water will land.',
+    9,
+  );
+};
+menu.onResume = () => {
+  if (state !== 'paused') return;
+  audio.start();
+  menu.hide();
+  state = 'playing';
+  holdFire = true;
+};
+menu.onQuit = menu.onAgain = () => location.reload();
 
 function pause(): void {
   if (state !== 'playing') return;
   state = 'paused';
   audio.update(0, 0, false, false, false);
-  showOverlay('Paused', '', 'Resume', true);
+  menu.showPause();
 }
 window.addEventListener('blur', pause);
 
-function finish(title: string, text: string): void {
+/** The mission is over: say so across the screen now, and show the results after `delay` seconds. */
+function endMission(ending: Ending, tone: Tone, delay: number): void {
+  endTimer = delay;
+  pendingEnd = ending;
+  hud.banner(ending.title, '', tone, delay + 1);
+}
+
+function finish(ending: Ending): void {
   state = 'ended';
   reticle.visible = false;
-  hud.setWarning('');
+  hud.clearMessages();
   audio.update(0, 0, false, false, false);
   const total = world.houses.length;
-  const mins = Math.floor(elapsed / 60);
-  const secs = String(Math.floor(elapsed % 60)).padStart(2, '0');
-  showOverlay(title, text, 'Fly again', false, [
-    [`${total - village.lost} / ${total}`, 'houses standing'],
-    [`${((fire.scorched * CELL * CELL) / 10000).toFixed(1)} ha`, 'burnt'],
-    [`${mins}:${secs}`, 'mission time'],
-    [String(drops), 'drops'],
-    [`${Math.round(fx.litresOnTarget / 1000)} m³`, 'water on target'],
-  ]);
+  const failed = ending.outcome === 'village' || ending.outcome === 'crashed';
+  // A star for still having a village at the end, one for putting the fire out, and one for losing no house.
+  const stars = failed ? 0 : 1 + (ending.outcome === 'out' ? 1 : 0) + (village.lost === 0 ? 1 : 0);
+  let best = false;
+  if (stars > 0) {
+    const before = readBest(craft.kind);
+    best = !before || stars > before.stars || (stars === before.stars && elapsed < before.time);
+    if (best) {
+      try {
+        localStorage.setItem(`best:${seed}:${craft.kind}`, JSON.stringify({ stars, time: Math.floor(elapsed) }));
+      } catch {
+        // Not remembered.
+      }
+    }
+  }
+  menu.showResults({
+    stars,
+    failed,
+    title: ending.title,
+    text: ending.text,
+    best,
+    stats: [
+      [`${total - village.lost} / ${total}`, 'houses standing'],
+      [`${((fire.scorched * CELL * CELL) / 10000).toFixed(1)} ha`, 'burnt'],
+      [clockText(elapsed), 'mission time'],
+      [String(drops), 'drops'],
+      [`${Math.round(fx.litresOnTarget / 1000)} m³`, 'water on target'],
+    ],
+  });
 }
 
 // --- Camera -----------------------------------------------------------------
@@ -401,14 +451,20 @@ function updateChaseCamera(dt: number, look: Look | null): void {
   snapCamera = false;
 }
 
-function updateOrbitCamera(dt: number): void {
-  orbit += dt * 0.06;
-  const cx = world.fireStart.x;
-  const cz = world.fireStart.z;
-  const cy = heightAt(world, cx, cz);
-  camera.position.set(cx + Math.cos(orbit) * 750, cy + 330, cz + Math.sin(orbit) * 750);
+/** How the aircraft is shown on the title screen, in metres: how far off the camera circles it, how far above it, and how far below it the camera aims. */
+const SHOW = {
+  plane: { away: 40, up: 7, below: 0 },
+  heli: { away: 40, up: 3, below: 5.5 },
+};
+
+/** The title screen's camera circles the chosen aircraft slowly, starting ahead of it and to its left. */
+function updateShowCamera(dt: number): void {
+  orbit += dt * 0.2;
+  const show = SHOW[craft.kind];
+  const around = craft.yaw + 0.75 + orbit;
+  camera.position.set(craft.pos.x + Math.sin(around) * show.away, craft.pos.y + show.up, craft.pos.z + Math.cos(around) * show.away);
   camera.up.set(0, 1, 0);
-  camera.lookAt(cx, cy + 50, cz);
+  camera.lookAt(craft.pos.x, craft.pos.y - show.below, craft.pos.z);
 }
 
 // --- Aiming ring ------------------------------------------------------------
@@ -470,18 +526,24 @@ function currentWarning(): string {
 
 // --- Game step --------------------------------------------------------------
 function stepGame(dt: number): void {
-  if (input.wasPressed('KeyP') || input.wasPressed('Escape') || input.wasPressed('KeyH')) {
+  if (input.wasPressed('KeyP') || input.wasPressed('Escape') || input.wasPressed('KeyH') || input.padPressed(9)) {
     pause();
     return;
   }
-  if (input.wasPressed('KeyM')) audio.toggleMute();
+  if (input.wasPressed('KeyM')) {
+    audio.toggleMute();
+    hud.pop(audio.muted ? 'SOUND OFF' : 'SOUND ON', 'plain', 1.2);
+  }
   if (input.wasPressed('KeyI') && craft.kind === 'plane') {
     input.toggleInvert();
     hud.toast(input.invertPitch ? 'Pitch swapped: Up now raises the nose.' : 'Pitch back to default: Down raises the nose.', 4);
   }
 
   elapsed += dt;
-  craft.update(dt, input.read(craft.kind === 'plane'), world);
+  const controls = input.read(craft.kind === 'plane');
+  if (holdFire && controls.drop) controls.drop = false;
+  else holdFire = false;
+  craft.update(dt, controls, world);
   updateReticle(); // before the camera moves, which frames the ring
   fire.step(dt);
   syncFireVisuals();
@@ -499,19 +561,24 @@ function stepGame(dt: number): void {
     if (dropReport < 0) {
       const out = fire.quenched - quenchedBefore;
       const area = ((out * CELL * CELL) / 10000).toFixed(1);
-      if (out >= 8) hud.toast(`Good drop: ${area} ha of flames put out.`, 4);
-      else if (out > 0) hud.toast(`Drop put out ${area} ha of flames.`, 4);
-      else hud.toast('That drop missed the flames. Fly along the burning edge, lower if you can.', 5);
+      if (out >= 8) hud.pop(`GOOD DROP! ${area} ha OUT`, 'good', 3);
+      else if (out > 0) hud.pop(`${area} ha OUT`, 'plain');
+      else {
+        hud.pop('MISSED!', 'bad');
+        hud.toast('That drop missed the flames. Fly along the burning edge, lower if you can.', 5);
+      }
     }
   }
 
   // Houses.
   for (const house of village.update(fire)) {
     fx.explode(new THREE.Vector3(house.x, house.y, house.z));
+    hud.pop('HOUSE LOST', 'bad', 3);
     hud.toast(`A house has burned down. ${world.houses.length - village.lost} still standing.`, 5);
   }
   houseAlarm -= dt;
   if (village.alight > 0 && houseAlarm <= 0) {
+    hud.pop('HOUSE ON FIRE!', 'bad', 3);
     hud.toast('A house is on fire! Water on it now can still save it.', 5);
     houseAlarm = 25;
   }
@@ -530,8 +597,7 @@ function stepGame(dt: number): void {
   if (craft.crashed) {
     if (endTimer < 0) {
       fx.explode(craft.pos);
-      endTimer = 2.2;
-      pendingEnd = { title: 'Aircraft lost', text: `${craft.crashReason}. The fire is still burning.` };
+      endMission({ outcome: 'crashed', title: 'Aircraft lost', text: `${craft.crashReason}. The fire is still burning.` }, 'bad', 2.2);
     }
     camera.lookAt(craft.pos);
   } else {
@@ -539,35 +605,46 @@ function stepGame(dt: number): void {
     if (endTimer < 0) {
       const total = world.houses.length;
       if (village.lost >= HOUSES_TO_FAIL) {
-        endTimer = 2.5;
-        pendingEnd = { title: 'The village is lost', text: `${village.lost} of ${total} houses burned down before the fire could be stopped.` };
+        endMission(
+          { outcome: 'village', title: 'Village lost', text: `${village.lost} of ${total} houses burned down before the fire could be stopped.` },
+          'bad',
+          2.5,
+        );
       } else if (fire.burnCount <= CREW_THRESHOLD && elapsed > 3) {
         fire.extinguishAll();
-        endTimer = 2.5;
         const clean = village.lost === 0;
-        pendingEnd = {
-          title: clean ? 'Fire out — village saved' : 'Fire out',
-          text: clean
-            ? 'Ground crews are mopping up the last embers. Every house is still standing.'
-            : `Ground crews are mopping up the last embers. ${village.lost} ${village.lost === 1 ? 'house was' : 'houses were'} lost.`,
-        };
+        endMission(
+          {
+            outcome: 'out',
+            title: clean ? 'Village saved!' : 'Fire out!',
+            text: clean
+              ? 'The fire is out, and ground crews are mopping up the last embers. Every house is still standing.'
+              : `The fire is out, and ground crews are mopping up the last embers. ${village.lost} ${village.lost === 1 ? 'house was' : 'houses were'} lost.`,
+          },
+          'good',
+          2.5,
+        );
       } else if (elapsed >= TIME_LIMIT) {
-        endTimer = 0;
-        pendingEnd = {
-          title: 'Reinforcements have arrived',
-          text: 'You held the line long enough for more aircraft and ground crews to take over. The fire is not out yet, but the village is still there.',
-        };
+        endMission(
+          {
+            outcome: 'relieved',
+            title: 'Line held!',
+            text: 'Reinforcements have arrived: you held on long enough for more aircraft and ground crews to take over. The fire is not out yet, but the village is still there.',
+          },
+          'good',
+          2.2,
+        );
       }
     }
   }
 
   hud.setWarning(currentWarning());
-  hud.update(dt, craft, fire, world.houses.length - village.lost, world.houses.length, TIME_LIMIT - elapsed);
+  hud.update(dt, craft, fire, world.houses.length - village.lost, village.alight, world.houses.length, TIME_LIMIT - elapsed);
   audio.update(craft.throttle, craft.speed, craft.onWater || craft.scooping, dropping, !craft.crashed, craft.kind === 'heli');
 
   if (endTimer >= 0) {
     endTimer -= dt;
-    if (endTimer <= 0 && pendingEnd) finish(pendingEnd.title, pendingEnd.text);
+    if (endTimer <= 0 && pendingEnd) finish(pendingEnd);
   }
 }
 
@@ -578,22 +655,29 @@ function frame(now: number): void {
   last = now;
   if (state === 'playing') {
     stepGame(dt);
-  } else if (state === 'briefing') {
-    updateOrbitCamera(dt);
-    fx.update(dt, null);
-  } else if (state === 'ended') {
-    syncFireVisuals();
-    fx.update(dt, null);
+  } else {
+    if (state === 'briefing') {
+      if (input.wasPressed('ArrowLeft') || input.wasPressed('KeyA') || input.padPressed(14)) selectCraft('plane');
+      if (input.wasPressed('ArrowRight') || input.wasPressed('KeyD') || input.padPressed(15)) selectCraft('heli');
+      craft.show(dt);
+      updateShowCamera(dt);
+      fx.update(dt, null);
+    } else if (state === 'ended') {
+      syncFireVisuals();
+      fx.update(dt, null);
+    }
+    // Enter, or A or Start on a gamepad, goes on from any menu; the pause keys also end the pause.
+    const unpause = state === 'paused' && (input.wasPressed('KeyP') || input.wasPressed('Escape'));
+    if (unpause || input.wasPressed('Enter') || input.padPressed(0) || input.padPressed(9)) menu.confirm();
   }
   env.update(state === 'paused' ? 0 : dt, camera, craft.pos, world.wind);
-  // The stand-in that hides particles behind the aircraft follows the real airframe.
-  craft.solid.updateWorldMatrix(true, false);
-  for (const kind of ['plane', 'heli'] as const) {
-    const ghost = ghosts[kind];
-    ghost.visible = crafts[kind] === craft && craft.group.visible;
-    if (!ghost.visible) continue;
-    ghost.matrix.copy(craft.solid.matrixWorld);
-    ghost.matrixWorldNeedsUpdate = true;
+  // The stand-ins that hide particles behind the aircraft follow its real parts.
+  for (const { flyer, part, copy } of ghosts) {
+    copy.visible = flyer === craft && craft.group.visible;
+    if (!copy.visible) continue;
+    part.updateWorldMatrix(true, false);
+    copy.matrix.copy(part.matrixWorld);
+    copy.matrixWorldNeedsUpdate = true;
   }
   // Thick smoke around the camera greys out the view a little.
   fxLayer.haze = damp(fxLayer.haze, fx.smokeAt(camera.position) * 0.4, 4, dt);
@@ -605,7 +689,7 @@ requestAnimationFrame(frame);
 
 if (import.meta.env.DEV) {
   // Handy in the browser console while developing.
-  const game = { world, fire, fx, fxLayer, village, camera, scene, renderer, hud, reticle, crafts, selectCraft };
+  const game = { world, fire, fx, fxLayer, village, camera, scene, renderer, hud, menu, reticle, crafts, selectCraft };
   Object.defineProperty(game, 'plane', { get: () => craft });
   Object.assign(window, { game });
 }
